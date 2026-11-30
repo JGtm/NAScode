@@ -331,6 +331,11 @@ _execute_essential_conversion() {
     local -a audio_opts
     # shellcheck disable=SC2206
     audio_opts=( $audio_opts_str )
+    # Statistiques mkvmerge de l'audio réencodé : fausses, retirées
+    if declare -f media_stats_strip_args &>/dev/null; then
+        # shellcheck disable=SC2207
+        audio_opts+=( $(media_stats_strip_args a "$audio_opts_str") )
+    fi
 
     # Étape 3 : mux final IVF + audio/subs/metadata source.
     if ! ffmpeg -nostdin -hide_banner -loglevel error -y \

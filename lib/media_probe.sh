@@ -75,6 +75,58 @@ compare_video_durations() {
         exit (d <= tol) ? 0 : 1 }'
 }
 
+# Les statistiques Matroska des pistes (BPS, NUMBER_OF_BYTES, …) sont écrites
+# par mkvmerge. Un réencodage par ffmpeg les recopie telles quelles : elles
+# décrivent alors l'ancien fichier (ex. audio annoncé à 384 kbps, réel 164).
+# On les juge périmées quand la somme des NUMBER_OF_BYTES dépasse la taille du
+# fichier ; le tag BPS est alors ignoré.
+# Usage: media_stats_tags_stale <file>   (retour 0 = périmées)
+media_stats_tags_stale() {
+    local file="$1" out
+    out=$(ffprobe_safe -v error \
+        -show_entries format=size:stream_tags=NUMBER_OF_BYTES \
+        -of default=noprint_wrappers=1 \
+        "$file" 2>/dev/null || true)
+    awk -F= '
+        /^size=/ { s = $2 }
+        /^TAG:NUMBER_OF_BYTES(-[A-Za-z]+)?=/ { b += $2 }
+        END { exit (s + 0 > 0 && b + 0 > s + 0) ? 0 : 1 }
+    ' <<< "$out"
+}
+
+# Options ffmpeg qui retirent ces statistiques des pistes réencodées : la
+# sortie garde les autres métadonnées (langue, titre, dates…) sans annoncer
+# l'ancien débit. Les pistes copiées gardent les leurs, toujours justes.
+# Usage: media_stats_strip_args <v|a> [params_audio]
+#   a : rien si params_audio est une copie ("-c:a copy").
+MEDIA_STATS_TAG_KEYS="BPS DURATION NUMBER_OF_FRAMES NUMBER_OF_BYTES _STATISTICS_WRITING_APP _STATISTICS_WRITING_DATE_UTC _STATISTICS_TAGS"
+media_stats_strip_args() {
+    local sel="$1" audio_params="${2:-}" k out=""
+    if [[ "$sel" == a ]]; then
+        [[ -z "$audio_params" || "$audio_params" == "-c:a copy"* || "$audio_params" == "-an"* ]] && return 0
+    fi
+    for k in $MEDIA_STATS_TAG_KEYS; do
+        out+=" -metadata:s:$sel $k= -metadata:s:$sel $k-eng="
+    done
+    echo "${out# }"
+}
+
+# Débit réel (bits/s) d'une piste, mesuré sur les paquets des 120 premières
+# secondes. Sert quand le tag BPS est périmé et que ffprobe n'a pas de débit.
+# Usage: media_measure_stream_bitrate <file> <sélecteur ex. a:0>   (vide si échec)
+media_measure_stream_bitrate() {
+    local file="$1" sel="$2"
+    ffprobe_safe -v error -select_streams "$sel" -read_intervals "%+120" \
+        -show_entries packet=pts_time,size -of csv=p=0 "$file" 2>/dev/null \
+        | awk -F, '
+            $1 ~ /^[0-9.]+$/ && $2 ~ /^[0-9]+$/ {
+                if (t0 == "" || $1 < t0) t0 = $1
+                if ($1 > t1) t1 = $1
+                bytes += $2
+            }
+            END { if (t1 - t0 >= 10) printf "%.0f\n", bytes * 8 / (t1 - t0) }'
+}
+
 # Récupère TOUTES les métadonnées nécessaires en un seul appel ffprobe.
 # Optimise les performances en évitant les appels multiples.
 # Usage: get_full_media_metadata <file>
@@ -91,9 +143,13 @@ get_full_media_metadata() {
         -of default=noprint_wrappers=0 \
         "$file" 2>/dev/null || true)
     
+    # Statistiques recopiées d'un ancien fichier : tag BPS ignoré
+    local stale_bps=0
+    media_stats_tags_stale "$file" && stale_bps=1
+
     # Parsing avec awk pour extraire les infos vidéo (premier flux vidéo) et audio (premier flux audio)
     local parsed
-    parsed=$(echo "$output" | awk -F= '
+    parsed=$(echo "$output" | awk -F= -v stale_bps="$stale_bps" '
     BEGIN {
         v_idx=-1; a_idx=-1;
         # Global results
@@ -158,7 +214,7 @@ get_full_media_metadata() {
     /^width=/ { curr_width = $2 }
     /^height=/ { curr_height = $2 }
     /^pix_fmt=/ { curr_pix_fmt = $2 }
-    /^TAG:BPS=/ { curr_bps = $2 }
+    /^TAG:BPS=/ { if (!stale_bps) curr_bps = $2 }
     /^duration=/ { f_duration = $2 }
     
     END {
@@ -230,6 +286,7 @@ get_video_metadata() {
     # Nettoyage des valeurs
     bitrate_stream=$(clean_number "$bitrate_stream")
     bitrate_bps=$(clean_number "$bitrate_bps")
+    [[ -n "$bitrate_bps" ]] && media_stats_tags_stale "$file" && bitrate_bps=""
     bitrate_container=$(clean_number "$bitrate_container")
     
     # Détermination du bitrate prioritaire
@@ -284,9 +341,15 @@ _probe_audio_info() {
     local codec bitrate bitrate_tag bitrate_kbps
     IFS='|' read -r codec bitrate bitrate_tag <<< "$parsed"
 
-    # Utiliser le tag BPS si bitrate direct non disponible
+    # Utiliser le tag BPS si bitrate direct non disponible (et s'il n'est pas périmé)
     if [[ -z "$bitrate" || "$bitrate" == "N/A" ]]; then
-        bitrate="$bitrate_tag"
+        if [[ -z "$bitrate_tag" ]]; then
+            bitrate=""
+        elif media_stats_tags_stale "$file"; then
+            bitrate=$(media_measure_stream_bitrate "$file" a:0)
+        else
+            bitrate="$bitrate_tag"
+        fi
     fi
 
     # Convertir en kbps
@@ -357,9 +420,15 @@ _probe_audio_full() {
     local codec bitrate bitrate_tag bitrate_kbps channels channel_layout
     IFS='|' read -r codec bitrate bitrate_tag channels channel_layout <<< "$parsed"
     
-    # Utiliser le tag BPS si bitrate direct non disponible
+    # Utiliser le tag BPS si bitrate direct non disponible (et s'il n'est pas périmé)
     if [[ -z "$bitrate" || "$bitrate" == "N/A" ]]; then
-        bitrate="$bitrate_tag"
+        if [[ -z "$bitrate_tag" ]]; then
+            bitrate=""
+        elif media_stats_tags_stale "$file"; then
+            bitrate=$(media_measure_stream_bitrate "$file" a:0)
+        else
+            bitrate="$bitrate_tag"
+        fi
     fi
     
     # Convertir en kbps

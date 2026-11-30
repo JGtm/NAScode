@@ -297,6 +297,11 @@ _execute_auto_boost_conversion() {
     local -a audio_opts
     # shellcheck disable=SC2206
     audio_opts=( $audio_opts_str )
+    # Statistiques mkvmerge de l'audio réencodé : fausses, retirées
+    if declare -f media_stats_strip_args &>/dev/null; then
+        # shellcheck disable=SC2207
+        audio_opts+=( $(media_stats_strip_args a "$audio_opts_str") )
+    fi
 
     # 3) Mux final : vidéo AV1 (depuis video_only) + audio (transcodé selon
     # decision smart) + sous-titres (copy) + metadata/chapters (source).

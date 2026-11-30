@@ -296,6 +296,10 @@ function format_time(ts,   cmd,t) { cmd="date -d @" ts " +%H:%M:%S 2>/dev/null |
             cmd+=(-c:v copy)
 
             _cmd_append_words cmd "$audio_params"
+            # Statistiques mkvmerge de l'audio réencodé : fausses, retirées
+            if declare -f media_stats_strip_args &>/dev/null; then
+                _cmd_append_words cmd "$(media_stats_strip_args a "$audio_params")"
+            fi
             _cmd_append_words cmd "$stream_mapping"
 
             cmd+=(-f matroska "$tmp_output" -progress pipe:1 -nostats)
