@@ -178,3 +178,82 @@ STUB
     run get_full_media_metadata "/fake/corrupt.mkv"
     [ "$status" -eq 1 ]
 }
+
+###########################################################
+# Statistiques Matroska recopiées d'une ancienne version du fichier
+###########################################################
+
+# Fichier de 15 s : vidéo + AAC stéréo ~128 kbps, avec des statistiques de piste choisies
+_make_tagged_sample() {
+    local out="$1" bps="$2" bytes="$3"
+    ffmpeg -y -hide_banner -loglevel error \
+        -f lavfi -i "testsrc=size=64x64:rate=25" -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+        -t 15 -pix_fmt yuv420p -c:v libx264 -preset ultrafast -c:a aac -b:a 128k -ac 2 \
+        -metadata:s:a BPS="$bps" -metadata:s:a NUMBER_OF_BYTES="$bytes" \
+        "$out"
+}
+
+@test "statistiques: BPS périmé (octets annoncés > taille du fichier) → débit audio mesuré" {
+    command -v ffmpeg >/dev/null 2>&1 || skip "ffmpeg requis"
+    local f="$TEST_TEMP_DIR/stale.mkv"
+    _make_tagged_sample "$f" 384000 999999999
+
+    media_stats_tags_stale "$f"
+    local codec kbps _
+    IFS='|' read -r codec kbps _ <<< "$(_probe_audio_full "$f")"
+    [ "$codec" = "aac" ]
+    # Mesuré sur les paquets : proche de 128, loin des 384 annoncés
+    [ "$kbps" -gt 60 ] && [ "$kbps" -lt 200 ]
+    IFS='|' read -r codec kbps <<< "$(_probe_audio_info "$f")"
+    [ "$kbps" -gt 60 ] && [ "$kbps" -lt 200 ]
+}
+
+@test "statistiques: BPS cohérent avec la taille du fichier → utilisé tel quel" {
+    command -v ffmpeg >/dev/null 2>&1 || skip "ffmpeg requis"
+    local f="$TEST_TEMP_DIR/fresh.mkv"
+    _make_tagged_sample "$f" 96000 1000
+
+    ! media_stats_tags_stale "$f"
+    local codec kbps _
+    IFS='|' read -r codec kbps _ <<< "$(_probe_audio_full "$f")"
+    [ "$kbps" -eq 96 ]
+}
+
+@test "statistiques: get_full_media_metadata ignore un BPS vidéo périmé" {
+    command -v ffmpeg >/dev/null 2>&1 || skip "ffmpeg requis"
+    local f="$TEST_TEMP_DIR/stale_v.mkv"
+    ffmpeg -y -hide_banner -loglevel error -f lavfi -i "testsrc=size=64x64:rate=25" \
+        -t 3 -pix_fmt yuv420p -c:v libx264 -preset ultrafast \
+        -metadata:s:v BPS=99000000 -metadata:s:v NUMBER_OF_BYTES=999999999 "$f"
+    local vbr _
+    IFS='|' read -r vbr _ <<< "$(get_full_media_metadata "$f")"
+    [[ "$vbr" =~ ^[0-9]+$ ]]
+    [ "$vbr" -lt 99000000 ]
+}
+
+@test "statistiques: media_stats_strip_args retire les tags des pistes réencodées, pas des copies" {
+    run media_stats_strip_args a "-c:a copy"
+    [ -z "$output" ]
+    run media_stats_strip_args a "-an"
+    [ -z "$output" ]
+    run media_stats_strip_args a "-c:a aac -b:a 160k"
+    [[ "$output" == *"-metadata:s:a BPS="* ]]
+    [[ "$output" == *"-metadata:s:a NUMBER_OF_BYTES-eng="* ]]
+    run media_stats_strip_args v
+    [[ "$output" == *"-metadata:s:v _STATISTICS_WRITING_APP="* ]]
+}
+
+@test "statistiques: un réencodage avec media_stats_strip_args garde la langue mais pas l'ancien BPS" {
+    command -v ffmpeg >/dev/null 2>&1 || skip "ffmpeg requis"
+    local src="$TEST_TEMP_DIR/src.mkv" out="$TEST_TEMP_DIR/out.mkv"
+    _make_tagged_sample "$src" 384000 999999999
+    ffmpeg -y -hide_banner -loglevel error -i "$src" -metadata:s:a language=fre -c:v copy -c:a aac -b:a 64k "$TEST_TEMP_DIR/lang.mkv"
+    local -a strip
+    read -r -a strip <<< "$(media_stats_strip_args a "-c:a aac -b:a 96k")"
+    ffmpeg -y -hide_banner -loglevel error -i "$TEST_TEMP_DIR/lang.mkv" -map_metadata 0 \
+        -c:v copy -c:a aac -b:a 96k "${strip[@]}" "$out"
+    run ffprobe -v error -select_streams a:0 -show_entries stream_tags -of default=noprint_wrappers=1 "$out"
+    [[ "$output" == *"TAG:language=fre"* ]]
+    [[ "$output" != *"TAG:BPS="* ]]
+    [[ "$output" != *"NUMBER_OF_BYTES"* ]]
+}

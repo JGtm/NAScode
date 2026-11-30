@@ -694,6 +694,12 @@ _run_ffmpeg_encode() {
     _cmd_append_words cmd "$audio_opt"
     _cmd_append_words cmd "$stream_opt"
 
+    # Statistiques mkvmerge recopiées de la source : fausses pour les pistes réencodées
+    if [[ "$mode" != "pass1" ]] && declare -f media_stats_strip_args &>/dev/null; then
+        _cmd_append_words cmd "$(media_stats_strip_args v)"
+        _cmd_append_words cmd "$(media_stats_strip_args a "$audio_opt")"
+    fi
+
     case "$mode" in
         "pass1")
             cmd+=(-f null /dev/null)
