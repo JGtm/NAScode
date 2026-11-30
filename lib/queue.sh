@@ -109,17 +109,24 @@ _build_queue_from_index() {
 _report_attempts_skipped() {
     local f="${ATTEMPTS_SKIPPED_FILE:-}"
     [[ -n "$f" && -f "$f" ]] || return 0
-    local n
-    n=$(wc -l < "$f" | tr -d '[:space:]')
-    if [[ "${n:-0}" -gt 0 ]]; then
+    local nh nc
+    nh=$(grep -c $'^H	' "$f" 2>/dev/null) || nh=0
+    nc=$(grep -c $'^C	' "$f" 2>/dev/null) || nc=0
+    if (( nh + nc > 0 )); then
         if [[ -n "${LOG_SESSION:-}" ]]; then
-            local now p
+            local now kind p
             now=$(date '+%Y-%m-%d %H:%M:%S')
-            while IFS= read -r p; do
-                echo "$now | SKIPPED (Already tried, no gain) | $p"
+            while IFS=$'	' read -r kind p; do
+                case "$kind" in
+                    H) echo "$now | SKIPPED (Already tried, no gain) | $p" ;;
+                    C) echo "$now | SKIPPED (Already converted) | $p" ;;
+                esac
             done < "$f" >> "$LOG_SESSION" 2>/dev/null || true
         fi
-        [[ "${NO_PROGRESS:-false}" != true ]] && print_info "$(msg MSG_ATTEMPTS_SKIPPED "$n")"
+        if [[ "${NO_PROGRESS:-false}" != true ]]; then
+            (( nh > 0 )) && print_info "$(msg MSG_ATTEMPTS_SKIPPED "$nh")"
+            (( nc > 0 )) && print_info "$(msg MSG_ATTEMPTS_SKIPPED_CONVERTED "$nc")"
+        fi
     fi
     rm -f "$f" 2>/dev/null || true
     return 0

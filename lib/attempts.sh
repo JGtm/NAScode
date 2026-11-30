@@ -14,6 +14,13 @@
 #   - le gain obtenu reste sous le seuil actuel (HEAVY_MIN_SAVINGS_PERCENT).
 # Changer de codec, de mode ou de qualité, ou baisser le seuil, relance donc
 # l'essai. --retry-heavier force un nouvel essai.
+# Un film déjà converti avec les mêmes paramètres sort aussi de la queue, même
+# s'il a été retraité sans gain depuis, tant que sa taille est celle de la
+# source d'origine (index construit avant la conversion) ou celle de la sortie
+# (source remplacée par la version convertie). Une autre taille veut dire un
+# nouveau fichier : retenté. Une erreur après la conversion (ex. remplacement
+# de la source raté) la fait retenter.
+# --retry-heavier ne s'applique pas aux films déjà convertis.
 # Les erreurs sont notées pour le cumul mais toujours retentées : elles viennent
 # souvent d'un bug corrigé depuis. Une interruption (Ctrl+C, crash) n'est pas notée.
 #
@@ -90,8 +97,9 @@ attempts_record_error() {
 }
 
 # Filtre des lignes d'index ("taille<TAB>chemin") lues sur stdin : retire les
-# films déjà tentés sans gain avec les mêmes paramètres, et écrit leurs chemins
-# (un par ligne) dans <fichier_ignorés>.
+# films déjà convertis ou déjà tentés sans gain avec les mêmes paramètres, et
+# écrit dans <fichier_ignorés> une ligne "motif<TAB>chemin" par film retiré
+# (motif : C = déjà converti, H = sans gain).
 # Usage: attempts_filter_index_lines <fichier_ignorés>
 attempts_filter_index_lines() {
     local skipped_file="$1"
@@ -99,13 +107,13 @@ attempts_filter_index_lines() {
 
     local file
     file=$(_attempts_file)
-    if [[ "${RETRY_HEAVIER:-false}" == true || ! -s "$file" ]]; then
+    if [[ ! -s "$file" ]]; then
         cat
         return 0
     fi
 
     awk -F'\t' -v fp="$(attempts_fingerprint)" -v thr="${HEAVY_MIN_SAVINGS_PERCENT:-10}" \
-        -v ledger="$file" -v skipped="$skipped_file" '
+        -v retry="${RETRY_HEAVIER:-false}" -v ledger="$file" -v skipped="$skipped_file" '
         BEGIN {
             while ((getline l < ledger) > 0) {
                 if (l ~ /^#/) continue
@@ -114,16 +122,27 @@ attempts_filter_index_lines() {
                 p = a[8]
                 for (i = 9; i <= n; i++) p = p "\t" a[i]
                 last[p] = l
+                # Dernière conversion publiée : tailles avant et après. Une
+                # conversion avec d autres paramètres l annule, une erreur aussi
+                # (ex. remplacement de la source raté : l original est resté).
+                if (a[2] == "converted" && a[3] == fp) { conv[p] = 1; known[p] = "|" a[5] "|" a[6] "|" }
+                else if (a[2] == "converted" || a[2] == "error") { delete conv[p]; delete known[p] }
             }
             close(ledger)
         }
         {
             size = $1
             path = substr($0, index($0, "\t") + 1)
-            if (path in last) {
+            # Déjà converti : écarté tant que le fichier n a pas été remplacé
+            # par un autre (taille inconnue), même si l index est ancien.
+            if ((path in conv) && index(known[path], "|" size "|")) {
+                print "C\t" path > skipped
+                next
+            }
+            if (retry != "true" && (path in last)) {
                 split(last[path], a, "\t")
                 if (a[2] == "heavier" && a[3] == fp && a[5] == size && a[7] + 0 < thr + 0) {
-                    print path > skipped
+                    print "H\t" path > skipped
                     next
                 }
             }
