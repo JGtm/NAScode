@@ -3,6 +3,7 @@
 ## v3.0.3
 
 - ✅ **Resume without wasted work**: new `logs/Attempts.tsv` log. A film already converted without enough savings is no longer reprocessed on the next run (even after re-indexing) while the source and settings are unchanged; changing settings or lowering the threshold retries it, `--retry-heavier` forces it. Initialised once from `Converted_Heavier/` and from the session logs (heavier outputs already deleted), so the folder can then be emptied.
+- **Resume: already converted films skipped**: a film converted with the same settings leaves the queue, even if the index predates its conversion (it was reprocessed for nothing, with a heavy copy in `Converted_Heavier/`). A file replaced by another one (different size) is retried. The session log records `SKIPPED (Already converted)`.
 - ✅ **Running total after a restart**: the final summary adds "Total since …" (films converted, tried without savings, unresolved errors, total savings), laid out like the run summary, when earlier runs of the same campaign contributed. On first use, the history of earlier runs is replayed from the session logs at its original dates, once per source folder.
 - ✅ **GPU decoding safety net**: if hardware decoding (`-hwaccel cuda`) fails mid-pass (e.g. "Failed to transfer data to output frame: -12" when a game takes the VRAM), that pass is redone once with software decoding instead of losing the film. Other errors are unaffected.
 - ✅ **ffmpeg details of a pass 1 failure** are now copied into the session log (they used to show "exists=NO").

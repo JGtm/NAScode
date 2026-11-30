@@ -62,12 +62,76 @@ _filter() {
 
 @test "filtre: un film tenté sans gain avec les mêmes paramètres sort de la queue" {
     attempts_record heavier "/z/Batman.mkv" 5000 5000
-    attempts_record converted "/z/Hook.mkv" 4000 2000
+    attempts_record error "/z/Hook.mkv" 4000 0
 
     run _filter $'5000\t/z/Batman.mkv' $'4000\t/z/Hook.mkv' $'3000\t/z/Neuf.mkv'
     [ "$status" -eq 0 ]
     [ "$output" = $'/z/Hook.mkv\n/z/Neuf.mkv' ]
-    [ "$(cat "$LOG_DIR/skipped")" = "/z/Batman.mkv" ]
+    [ "$(cat "$LOG_DIR/skipped")" = $'H\t/z/Batman.mkv' ]
+}
+
+@test "filtre: un film déjà converti sort de la queue (index d'avant ou d'après la conversion)" {
+    attempts_record converted "/z/Trafiquants.mkv" 4000 2000
+    attempts_record converted "/z/Hook.mkv" 6000 3000
+
+    # Index d'avant la conversion (taille d'origine) et index refait (taille de la sortie)
+    run _filter $'4000\t/z/Trafiquants.mkv' $'3000\t/z/Hook.mkv' $'1000\t/z/Neuf.mkv'
+    [ "$output" = "/z/Neuf.mkv" ]
+    [ "$(cat "$LOG_DIR/skipped")" = $'C\t/z/Trafiquants.mkv\nC\t/z/Hook.mkv' ]
+}
+
+@test "filtre: film converti puis retraité sans gain → reste écarté, même avec un index ancien" {
+    # Cas réel : converti le 25, retraité pour rien le 30 sur la version convertie
+    attempts_record converted "/z/Trafiquants.mkv" 4000 2000
+    attempts_record heavier "/z/Trafiquants.mkv" 2000 1999
+    run _filter $'4000	/z/Trafiquants.mkv' $'2000	/z/Trafiquants.mkv'
+    [ -z "$output" ]
+    run cut -f1 "$LOG_DIR/skipped"
+    [ "$output" = $'C
+C' ]
+}
+
+@test "filtre: film converti puis en erreur (remplacement raté) → retenté" {
+    attempts_record converted "/z/Ames.mkv" 6000 3000
+    attempts_record error "/z/Ames.mkv" 0 0
+    run _filter $'6000	/z/Ames.mkv'
+    [ "$output" = "/z/Ames.mkv" ]
+}
+
+@test "filtre: conversion suivante avec d'autres paramètres → la précédente ne compte plus" {
+    attempts_record converted "/z/Hook.mkv" 6000 3000
+    CRF_VALUE=26 attempts_record converted "/z/Hook.mkv" 3000 2500
+    run _filter $'3000\t/z/Hook.mkv'
+    [ "$output" = "/z/Hook.mkv" ]
+}
+
+@test "filtre: film converti puis remplacé par un autre fichier (autre taille) → retenté" {
+    attempts_record converted "/z/Hook.mkv" 6000 3000
+    run _filter $'7000\t/z/Hook.mkv'
+    [ "$output" = "/z/Hook.mkv" ]
+}
+
+@test "filtre: film converti avec d'autres paramètres → retenté" {
+    attempts_record converted "/z/Hook.mkv" 6000 3000
+    CRF_VALUE=26 run _filter $'6000\t/z/Hook.mkv'
+    [ "$output" = "/z/Hook.mkv" ]
+}
+
+@test "filtre: --retry-heavier ne relance pas les films déjà convertis" {
+    attempts_record heavier "/z/Batman.mkv" 5000 5000
+    attempts_record converted "/z/Hook.mkv" 6000 3000
+    RETRY_HEAVIER=true run _filter $'5000\t/z/Batman.mkv' $'3000\t/z/Hook.mkv'
+    [ "$output" = "/z/Batman.mkv" ]
+}
+
+@test "rapport: les films écartés sont notés au log de session avec leur motif" {
+    export ATTEMPTS_SKIPPED_FILE="$LOG_DIR/skipped_report"
+    printf 'H\t/z/Batman.mkv\nC\t/z/Hook.mkv\n' > "$ATTEMPTS_SKIPPED_FILE"
+    source "$LIB_DIR/queue.sh"
+    _report_attempts_skipped
+    grep -q "SKIPPED (Already tried, no gain) | /z/Batman.mkv" "$LOG_SESSION"
+    grep -q "SKIPPED (Already converted) | /z/Hook.mkv" "$LOG_SESSION"
+    [ ! -e "$ATTEMPTS_SKIPPED_FILE" ]
 }
 
 @test "filtre: source modifiée (autre taille) → retentée" {
@@ -90,7 +154,7 @@ _filter() {
     [ "$output" = "/z/Endgame.mkv" ]
 }
 
-@test "filtre: --retry-heavier retente tout" {
+@test "filtre: --retry-heavier retente les films sans gain" {
     attempts_record heavier "/z/Batman.mkv" 5000 5000
     RETRY_HEAVIER=true run _filter $'5000\t/z/Batman.mkv'
     [ "$output" = "/z/Batman.mkv" ]
@@ -98,7 +162,7 @@ _filter() {
 
 @test "filtre: seule la dernière tentative compte" {
     attempts_record heavier "/z/Batman.mkv" 5000 5000
-    attempts_record converted "/z/Batman.mkv" 5000 3000
+    attempts_record error "/z/Batman.mkv" 5000 0
     run _filter $'5000\t/z/Batman.mkv'
     [ "$output" = "/z/Batman.mkv" ]
 }
