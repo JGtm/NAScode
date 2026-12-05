@@ -145,6 +145,43 @@ _cleanup_run_empty_workdirs() {
     return 0
 }
 
+# Supprime les temporaires des runs précédents qui n'ont pas pu nettoyer
+# (redémarrage du PC, kill -9) : leur registre est resté dans TMP_DIR.
+# Une fin normale ou un Ctrl+C retirent le registre ; à appeler une fois le verrou
+# obtenu, quand aucune autre instance ne tourne.
+_cleanup_stale_run_temp_files() {
+    local tmp="${TMP_DIR:-/tmp/video_convert}"
+    local current="$tmp/.run_tmp_${EXECUTION_TIMESTAMP:-0}_$$"
+    local registry p removed=0
+    for registry in "$tmp"/.run_tmp_*; do
+        [[ -f "$registry" && "$registry" != "$current" ]] || continue
+        # Prudence si une autre instance utilise le même TMP_DIR avec un autre
+        # verrou (NASCODE_LOCKFILE) : un run dont le shell vit encore est laissé.
+        p="${registry##*_}"
+        [[ "$p" =~ ^[0-9]+$ ]] && ps -p "$p" >/dev/null 2>&1 && continue
+        local left=0
+        while IFS= read -r p; do
+            # Garde-fou : ne jamais supprimer hors de TMP_DIR
+            [[ -n "$p" && "$p" == "$tmp/"* ]] || continue
+            local had=false
+            [[ -e "$p" || -e "$p.pass1" ]] && had=true
+            rm -rf -- "$p" "$p".* 2>/dev/null || true
+            if [[ -e "$p" ]]; then
+                left=$((left + 1))
+            elif [[ "$had" == true ]]; then
+                removed=$((removed + 1))
+            fi
+        done < "$registry"
+        # Un fichier encore verrouillé (ffmpeg orphelin) : garder le registre
+        # pour réessayer au prochain démarrage.
+        (( left == 0 )) && rm -f -- "$registry" 2>/dev/null
+    done
+    if (( removed > 0 )) && [[ -n "${LOG_SESSION:-}" ]]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') | CLEANUP_STALE_TEMP | ${removed} | $tmp" >> "$LOG_SESSION" 2>/dev/null || true
+    fi
+    return 0
+}
+
 ###########################################################
 # NETTOYAGE À LA SORTIE
 ###########################################################
@@ -293,6 +330,9 @@ check_lock() {
     fi
 
     echo $$ > "$LOCKFILE"
+
+    # Seule instance active : les restes d'un run coupé net peuvent partir.
+    _cleanup_stale_run_temp_files
 
     # Relâcher le verrou de sérialisation : la protection "déjà en cours" est
     # ensuite assurée par la présence du PID (vérifié ci-dessus), pas par flock.

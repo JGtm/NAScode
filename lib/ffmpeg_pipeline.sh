@@ -183,6 +183,19 @@ _setup_sample_mode_params() {
 # EXÉCUTION FFMPEG UNIFIÉE
 ###########################################################
 
+# Copie vidéo refusée par le muxer MKV à cause d'un en-tête HEVC ancien
+# (hvcC « version 0 » des mkvmerge d'avant 2015 : 2 Fast 2 Furious, 2026-12-05).
+# Usage : _passthrough_needs_hevc_header_fix <ffmpeg_log> <input>
+_passthrough_needs_hevc_header_fix() {
+    local log_file="$1" input="$2"
+    [[ -s "$log_file" ]] || return 1
+    grep -q "Could not write header" "$log_file" 2>/dev/null || return 1
+    local codec
+    codec=$(ffprobe_safe -v error -select_streams v:0 -show_entries stream=codec_name \
+        -of csv=p=0 "$input" 2>/dev/null | head -1)
+    [[ "$codec" == "hevc" ]]
+}
+
 # Fonction unifiée pour l'exécution FFmpeg avec différents modes.
 # Combine la logique de passthrough, CRF et two-pass en une seule fonction.
 #
@@ -294,6 +307,8 @@ function format_time(ts,   cmd,t) { cmd="date -d @" ts " +%H:%M:%S 2>/dev/null |
             fi
 
             cmd+=(-c:v copy)
+            # Position où insérer la réparation d'en-tête HEVC en cas de relance
+            local hevc_fix_idx=${#cmd[@]}
 
             _cmd_append_words cmd "$audio_params"
             # Statistiques mkvmerge de l'audio réencodé : fausses, retirées
@@ -310,25 +325,42 @@ function format_time(ts,   cmd,t) { cmd="date -d @" ts " +%H:%M:%S 2>/dev/null |
                 total_frames=$(_compute_total_frames "$tmp_input" "$EFFECTIVE_DURATION")
             fi
 
-            if [[ -n "${NASCODE_WORKDIR:-}" ]] && [[ -d "${NASCODE_WORKDIR}" ]]; then
-                (cd "${NASCODE_WORKDIR}" && "${cmd[@]}" 2> "$ffmpeg_log_temp") | \
-                    awk -v DURATION="$EFFECTIVE_DURATION" -v CURRENT_FILE_NAME="$progress_display_text" -v NOPROG="$NO_PROGRESS" \
-                        -v START="$START_TS" -v SLOT="$progress_slot" -v PARALLEL="$is_parallel" \
-                        -v MAX_SLOTS="${PARALLEL_JOBS:-1}" -v EMOJI="📋" -v END_MSG="$(msg MSG_PROGRESS_DONE)" \
-                        -v TOTAL_FRAMES="$total_frames" \
-                        "$awk_time_func $AWK_FFMPEG_PROGRESS_SCRIPT"
-            else
-                "${cmd[@]}" 2> "$ffmpeg_log_temp" | \
-                    awk -v DURATION="$EFFECTIVE_DURATION" -v CURRENT_FILE_NAME="$progress_display_text" -v NOPROG="$NO_PROGRESS" \
-                        -v START="$START_TS" -v SLOT="$progress_slot" -v PARALLEL="$is_parallel" \
-                        -v MAX_SLOTS="${PARALLEL_JOBS:-1}" -v EMOJI="📋" -v END_MSG="$(msg MSG_PROGRESS_DONE)" \
-                        -v TOTAL_FRAMES="$total_frames" \
-                        "$awk_time_func $AWK_FFMPEG_PROGRESS_SCRIPT"
-            fi
+            local hevc_fix_tried=false ffmpeg_rc=0 awk_rc=0
+            while true; do
+                if [[ -n "${NASCODE_WORKDIR:-}" ]] && [[ -d "${NASCODE_WORKDIR}" ]]; then
+                    (cd "${NASCODE_WORKDIR}" && "${cmd[@]}" 2> "$ffmpeg_log_temp") | \
+                        awk -v DURATION="$EFFECTIVE_DURATION" -v CURRENT_FILE_NAME="$progress_display_text" -v NOPROG="$NO_PROGRESS" \
+                            -v START="$START_TS" -v SLOT="$progress_slot" -v PARALLEL="$is_parallel" \
+                            -v MAX_SLOTS="${PARALLEL_JOBS:-1}" -v EMOJI="📋" -v END_MSG="$(msg MSG_PROGRESS_DONE)" \
+                            -v TOTAL_FRAMES="$total_frames" \
+                            "$awk_time_func $AWK_FFMPEG_PROGRESS_SCRIPT"
+                else
+                    "${cmd[@]}" 2> "$ffmpeg_log_temp" | \
+                        awk -v DURATION="$EFFECTIVE_DURATION" -v CURRENT_FILE_NAME="$progress_display_text" -v NOPROG="$NO_PROGRESS" \
+                            -v START="$START_TS" -v SLOT="$progress_slot" -v PARALLEL="$is_parallel" \
+                            -v MAX_SLOTS="${PARALLEL_JOBS:-1}" -v EMOJI="📋" -v END_MSG="$(msg MSG_PROGRESS_DONE)" \
+                            -v TOTAL_FRAMES="$total_frames" \
+                            "$awk_time_func $AWK_FFMPEG_PROGRESS_SCRIPT"
+                fi
 
-            # CRITIQUE : capturer PIPESTATUS immédiatement après le pipeline
-            local ffmpeg_rc=${PIPESTATUS[0]:-0}
-            local awk_rc=${PIPESTATUS[1]:-0}
+                # CRITIQUE : capturer PIPESTATUS immédiatement après le pipeline
+                ffmpeg_rc=${PIPESTATUS[0]:-0}
+                awk_rc=${PIPESTATUS[1]:-0}
+
+                # En-tête HEVC d'un vieux mkvmerge (hvcC version 0) refusé par le
+                # muxer MKV : une relance avec l'en-tête reconstruit depuis le flux.
+                if [[ "$ffmpeg_rc" -ne 0 && "$hevc_fix_tried" == false ]] \
+                    && _passthrough_needs_hevc_header_fix "$ffmpeg_log_temp" "$tmp_input"; then
+                    hevc_fix_tried=true
+                    if [[ -n "${LOG_SESSION:-}" ]]; then
+                        echo "$(date '+%Y-%m-%d %H:%M:%S') | WARNING: HEVC_HEADER_FIX | $base_name" >> "$LOG_SESSION" 2>/dev/null || true
+                    fi
+                    cmd=("${cmd[@]:0:hevc_fix_idx}" -bsf:v hevc_mp4toannexb "${cmd[@]:hevc_fix_idx}")
+                    rm -f "$tmp_output" 2>/dev/null || true
+                    continue
+                fi
+                break
+            done
 
             if [[ "$ffmpeg_rc" -ne 0 || "$awk_rc" -ne 0 ]]; then
                 _ffmpeg_pipeline_show_error "$(msg MSG_FFMPEG_REMUX_ERROR)" "$ffmpeg_log_temp"

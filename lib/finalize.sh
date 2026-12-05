@@ -269,6 +269,17 @@ _finalize_replace_original() {
 ###########################################################
 
 # Nettoyage local des artefacts temporaires et calculs de taille/checksum.
+# Supprime le log ffmpeg d'un fichier et ses dérivés (<log>.pass1, <log>.hwaccel,
+# <log>.pass1.hwaccel...). Le motif n'est appliqué qu'à un chemin de log
+# reconnu : un chemin vide ne doit jamais devenir « .* » dans le dossier courant.
+# Usage : _finalize_remove_ffmpeg_logs <ffmpeg_log_temp>
+_finalize_remove_ffmpeg_logs() {
+    local log="${1:-}"
+    [[ -n "$log" && "$log" == *_err.log ]] || { [[ -n "$log" ]] && rm -f -- "$log" 2>/dev/null; return 0; }
+    rm -f -- "$log" "$log".* 2>/dev/null || true
+    return 0
+}
+
 # Usage : _finalize_log_and_verify <file_original> <final_actual> <tmp_input> <ffmpeg_log_temp> <checksum_before> <size_before_mb> <size_before_bytes> <final_intended> <move_status>
 _finalize_log_and_verify() {
     local file_original="$1"
@@ -282,7 +293,8 @@ _finalize_log_and_verify() {
     local move_status="${9:-0}"
 
     # Nettoyer les artefacts temporaires liés à l'entrée et au log ffmpeg
-    rm -f "$tmp_input" "$ffmpeg_log_temp" 2>/dev/null || true
+    rm -f "$tmp_input" 2>/dev/null || true
+    _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
 
     # Taille après (en MB et en octets)
     local size_after_mb=0 size_after_bytes=0
@@ -460,7 +472,8 @@ _finalize_output_duration_ok() {
         echo "$(date '+%Y-%m-%d %H:%M:%S') | ERROR DURATION | $file_original | source:${dur_ref:-?}s output:${dur_out:-?}s" >> "$LOG_SESSION" 2>/dev/null || true
     fi
     _attempts_note_error "$file_original"
-    rm -f "$tmp_input" "$tmp_output" "$ffmpeg_log_temp" 2>/dev/null || true
+    rm -f "$tmp_input" "$tmp_output" 2>/dev/null || true
+    _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
     return 1
 }
 
@@ -483,7 +496,8 @@ _finalize_conversion_success() {
     # IMPORTANT: On garde tmp_output si le fichier existe pour ne pas perdre le travail.
     # Le fichier sera nettoyé au prochain lancement ou manuellement récupéré.
     if [[ -f "$STOP_FLAG" ]]; then
-        rm -f "$tmp_input" "$ffmpeg_log_temp" 2>/dev/null || true
+        rm -f "$tmp_input" 2>/dev/null || true
+        _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
         # Avertir si un fichier converti risque d'être perdu
         if [[ -f "$tmp_output" ]]; then
             print_warning "$(msg MSG_CONV_INTERRUPTED "$tmp_output")"
@@ -546,7 +560,8 @@ _finalize_conversion_success() {
             echo "$(date '+%Y-%m-%d %H:%M:%S') | ERROR MISSING_OUTPUT | $file_original -> $tmp_output ($(msg MSG_FINAL_TEMP_MISSING))" >> "$LOG_SESSION" 2>/dev/null || true
         fi
         _attempts_note_error "$file_original"
-        rm -f "$tmp_input" "$ffmpeg_log_temp" 2>/dev/null || true
+        rm -f "$tmp_input" 2>/dev/null || true
+        _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
         return 1
     fi
 
@@ -653,7 +668,8 @@ _finalize_conversion_error() {
         fi
         echo "-------------------------------" >> "$LOG_SESSION" 2>/dev/null || true
     fi
-    rm -f "$tmp_input" "$tmp_output" "$ffmpeg_log_temp" 2>/dev/null
+    rm -f "$tmp_input" "$tmp_output" 2>/dev/null
+    _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
 }
 
 ###########################################################
