@@ -15,6 +15,9 @@ setup() {
     source "$LIB_DIR/transcode_video.sh"
     source "$LIB_DIR/ffmpeg_pipeline.sh"
     export LOG_SESSION="$TEST_TEMP_DIR/session.log"
+    # Sous Linux, config.sh préfixe ffmpeg par « ionice », qui lance le vrai
+    # binaire et contourne la fonction ffmpeg factice des tests.
+    IO_PRIORITY_CMD=""
     : > "$LOG_SESSION"
     export NO_PROGRESS=true
     export FFMPEG_CALLS="$TEST_TEMP_DIR/calls"
