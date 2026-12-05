@@ -213,3 +213,114 @@ teardown() {
     [ "$status" -eq 0 ]
     [[ "$output" == tmp_*".out.mkv" ]]
 }
+
+@test "temporaires: au démarrage, les restes d'un run coupé (reboot) sont supprimés, pas ceux du run en cours" {
+    local outside="$TEST_TEMP_DIR/hors_tmp.mkv"
+    echo keep > "$outside"
+    run bash -c '
+        export TMP_DIR="$2" LOG_SESSION="$2/../session_stale.log"
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        # Run précédent, coupé net : son registre et ses fichiers restent
+        EXECUTION_TIMESTAMP=old
+        in=$(_get_temp_filename "/s/ep.mkv" ".in"); echo x > "$in"
+        log=$(_get_temp_filename "/s/ep.mkv" "_err.log"); echo x > "$log.pass1"
+        wd=$(_get_temp_workdir "/s/ep.mkv"); mkdir -p "$wd"; echo x > "$wd/x265.log"
+        _register_temp_path "$3"
+        mv "$(_tmp_registry_path)" "$TMP_DIR/.run_tmp_old_999999"
+        # Run en cours
+        EXECUTION_TIMESTAMP=new
+        cur=$(_get_temp_filename "/s/film.mkv" ".in"); echo x > "$cur"
+        _cleanup_stale_run_temp_files
+        ls -A "$TMP_DIR" | sort
+    ' _ "$PROJECT_ROOT" "$TMP_DIR" "$outside"
+    [ "$status" -eq 0 ]
+    [ "$(echo "$output" | wc -l)" -eq 2 ]
+    [[ "$output" == *".run_tmp_new_"* ]]
+    [[ "$output" == *"tmp_"*".in"* ]]
+    [[ "$output" != *".run_tmp_old_"* ]]
+    [[ "$output" != *"work_"* ]]
+    [ -f "$outside" ]
+    grep -q "CLEANUP_STALE_TEMP" "$TMP_DIR/../session_stale.log"
+}
+
+@test "temporaires: aucun reste d'un run précédent → rien n'est supprimé ni loggé" {
+    run bash -c '
+        export TMP_DIR="$2" LOG_SESSION="$2/../session_none.log" EXECUTION_TIMESTAMP=solo
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        cur=$(_get_temp_filename "/s/film.mkv" ".in"); echo x > "$cur"
+        _cleanup_stale_run_temp_files
+        ls -A "$TMP_DIR" | wc -l
+    ' _ "$PROJECT_ROOT" "$TMP_DIR"
+    [ "$status" -eq 0 ]
+    [ "$output" -eq 2 ]
+    [ ! -e "$TMP_DIR/../session_none.log" ]
+}
+
+@test "check_lock: verrou obtenu → les restes d'un run coupé sont supprimés" {
+    run bash -c '
+        export TMP_DIR="$2" EXECUTION_TIMESTAMP=new
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        LOCKFILE="$2/../test.lock"
+        echo "$TMP_DIR/tmp_reste.in" > "$TMP_DIR/.run_tmp_old_999999"
+        echo x > "$TMP_DIR/tmp_reste.in"
+        check_lock >/dev/null 2>&1
+        ls -A "$TMP_DIR" | wc -l
+    ' _ "$PROJECT_ROOT" "$TMP_DIR"
+    [ "$status" -eq 0 ]
+    [ "$output" -eq 0 ]
+}
+
+@test "check_lock: instance déjà en cours → rien n'est supprimé" {
+    sleep 30 & local alive=$!
+    echo "$alive" > "$TEST_TEMP_DIR/busy.lock"
+    echo "$TMP_DIR/tmp_reste.in" > "$TMP_DIR/.run_tmp_old_999999"
+    echo x > "$TMP_DIR/tmp_reste.in"
+    run bash -c '
+        export TMP_DIR="$2" EXECUTION_TIMESTAMP=new
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        LOCKFILE="$3"
+        check_lock
+    ' _ "$PROJECT_ROOT" "$TMP_DIR" "$TEST_TEMP_DIR/busy.lock"
+    kill "$alive" 2>/dev/null || true
+    [ "$status" -eq 1 ]
+    [ -f "$TMP_DIR/tmp_reste.in" ]
+    [ -f "$TMP_DIR/.run_tmp_old_999999" ]
+}
+
+@test "temporaires: le registre d'un run encore vivant (autre verrou) n'est pas touché" {
+    run bash -c '
+        export TMP_DIR="$2" EXECUTION_TIMESTAMP=me
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        sleep 30 & alive=$!
+        echo "$TMP_DIR/tmp_vivant.in" > "$TMP_DIR/.run_tmp_other_${alive}"
+        echo x > "$TMP_DIR/tmp_vivant.in"
+        _cleanup_stale_run_temp_files
+        kill "$alive" 2>/dev/null
+        ls -A "$TMP_DIR" | sort | tr "\n" " "
+    ' _ "$PROJECT_ROOT" "$TMP_DIR"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *".run_tmp_other_"* ]]
+    [[ "$output" == *"tmp_vivant.in"* ]]
+}
+
+@test "temporaires: un reste impossible à supprimer garde son registre et n'est pas compté" {
+    run bash -c '
+        export TMP_DIR="$2" LOG_SESSION="$2/../session_locked.log" EXECUTION_TIMESTAMP=now
+        source "$1/lib/ui.sh"; source "$1/lib/utils.sh"; source "$1/lib/conversion_prep.sh"
+        source "$1/lib/lock.sh"
+        echo "$TMP_DIR/tmp_bloque.in" > "$TMP_DIR/.run_tmp_old_999999"
+        echo x > "$TMP_DIR/tmp_bloque.in"
+        rm() { [[ " $* " == *"tmp_bloque.in"* ]] && return 1; command rm "$@"; }
+        _cleanup_stale_run_temp_files
+        ls -A "$TMP_DIR" | sort | tr "\n" " "
+    ' _ "$PROJECT_ROOT" "$TMP_DIR"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *".run_tmp_old_999999"* ]]
+    [[ "$output" == *"tmp_bloque.in"* ]]
+    [ ! -e "$TMP_DIR/../session_locked.log" ]
+}

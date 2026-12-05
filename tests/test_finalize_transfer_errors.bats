@@ -607,3 +607,96 @@ _setup_replace() {
     [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
     [ -f "$REPL_OUT" ]
 }
+
+###########################################################
+# Logs de passe 1 (<log>.pass1) : supprimés avec le log principal
+###########################################################
+
+@test "_finalize_log_and_verify: supprime aussi le log de passe 1" {
+    local file_original="$TEST_TEMP_DIR/original.mkv"
+    local final_actual="$TEST_TEMP_DIR/converted.mkv"
+    dd if=/dev/zero of="$file_original" bs=1000 count=1 2>/dev/null
+    dd if=/dev/zero of="$final_actual" bs=500 count=1 2>/dev/null
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin"
+    local ffmpeg_log_temp="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$tmp_input" "$ffmpeg_log_temp" "${ffmpeg_log_temp}.pass1"
+
+    _finalize_log_and_verify "$file_original" "$final_actual" "$tmp_input" "$ffmpeg_log_temp" "" 1 0 "$final_actual" 0
+
+    [ ! -e "$ffmpeg_log_temp" ]
+    [ ! -e "${ffmpeg_log_temp}.pass1" ]
+}
+
+@test "_finalize_conversion_error: supprime aussi le log de passe 1 (après l'avoir recopié)" {
+    _attempts_note_error() { :; }
+    export STOP_FLAG="$TEST_TEMP_DIR/stop_flag_absent"
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin"
+    local tmp_output="$TEST_TEMP_DIR/tmp_out.mkv"
+    local ffmpeg_log_temp="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$tmp_input" "$tmp_output"
+    echo "erreur de passe 1" > "${ffmpeg_log_temp}.pass1"
+
+    _finalize_conversion_error "film.mkv" "/src/film.mkv" "$tmp_input" "$tmp_output" "$ffmpeg_log_temp"
+
+    grep -q "erreur de passe 1" "$LOG_SESSION"
+    [ ! -e "${ffmpeg_log_temp}.pass1" ]
+    [ ! -e "$tmp_input" ]
+}
+
+@test "_finalize_output_duration_ok: sortie rejetée → log de passe 1 supprimé" {
+    _attempts_note_error() { :; }
+    compare_video_durations() { echo "100|50"; return 1; }
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin"
+    local tmp_output="$TEST_TEMP_DIR/tmp_out.mkv"
+    local ffmpeg_log_temp="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$tmp_input" "$tmp_output" "$ffmpeg_log_temp" "${ffmpeg_log_temp}.pass1"
+
+    run _finalize_output_duration_ok "/src/film.mkv" "$tmp_input" "$tmp_output" "$ffmpeg_log_temp"
+
+    [ "$status" -eq 1 ]
+    [ ! -e "${ffmpeg_log_temp}.pass1" ]
+}
+
+@test "_finalize_remove_ffmpeg_logs: retire le log et ses dérivés, jamais « .* » sur un chemin vide" {
+    local log="$TEST_TEMP_DIR/tmp_ab12_42_err.log"
+    touch "$log" "$log.pass1" "$log.hwaccel" "$log.pass1.hwaccel" "$TEST_TEMP_DIR/tmp_autre_err.log"
+    _finalize_remove_ffmpeg_logs "$log"
+    [ ! -e "$log" ]
+    [ ! -e "$log.pass1" ]
+    [ ! -e "$log.hwaccel" ]
+    [ ! -e "$log.pass1.hwaccel" ]
+    [ -e "$TEST_TEMP_DIR/tmp_autre_err.log" ]
+
+    mkdir -p "$TEST_TEMP_DIR/cwd" && touch "$TEST_TEMP_DIR/cwd/.garde"
+    (cd "$TEST_TEMP_DIR/cwd" && _finalize_remove_ffmpeg_logs "")
+    [ -e "$TEST_TEMP_DIR/cwd/.garde" ]
+}
+
+@test "_finalize_conversion_success: arrêt demandé → log et dérivés supprimés" {
+    export STOP_FLAG="$TEST_TEMP_DIR/stop_flag"; touch "$STOP_FLAG"
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin"
+    local ffmpeg_log_temp="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$tmp_input" "$ffmpeg_log_temp" "${ffmpeg_log_temp}.pass1" "${ffmpeg_log_temp}.hwaccel"
+
+    run _finalize_conversion_success "film.mkv" "/src/film.mkv" "$tmp_input" "$TEST_TEMP_DIR/absent.mkv" "$TEST_TEMP_DIR/final.mkv" "$ffmpeg_log_temp" 1
+
+    [ "$status" -eq 1 ]
+    [ ! -e "$ffmpeg_log_temp" ]
+    [ ! -e "${ffmpeg_log_temp}.pass1" ]
+    [ ! -e "${ffmpeg_log_temp}.hwaccel" ]
+}
+
+@test "_finalize_conversion_success: sortie temporaire absente → log et dérivés supprimés" {
+    _attempts_note_error() { :; }
+    export STOP_FLAG="$TEST_TEMP_DIR/stop_flag_absent"
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin"
+    local ffmpeg_log_temp="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$tmp_input" "$ffmpeg_log_temp" "${ffmpeg_log_temp}.pass1"
+
+    run _finalize_conversion_success "film.mkv" "/src/film.mkv" "$tmp_input" "$TEST_TEMP_DIR/absent.mkv" "$TEST_TEMP_DIR/final.mkv" "$ffmpeg_log_temp" 1
+
+    [ "$status" -eq 1 ]
+    grep -q "ERROR MISSING_OUTPUT" "$LOG_SESSION"
+    [ ! -e "$ffmpeg_log_temp" ]
+    [ ! -e "${ffmpeg_log_temp}.pass1" ]
+}
