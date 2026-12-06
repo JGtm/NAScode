@@ -82,13 +82,29 @@ teardown() {
 # 2. Arrêt forcé des encodeurs qui ignorent SIGTERM
 ###########################################################
 
-@test "cleanup: un encodeur descendant qui ignore SIGTERM est tué (SIGKILL après grâce)" {
-    # Faux encodeur au nom unique qui ignore SIGTERM. Lien symbolique vers sleep :
-    # macOS tue une copie de /bin/sleep (signature invalide) et nomme un script
-    # « /bin/bash » ; le lien garde son propre nom dans `ps -o comm`.
+# Prépare dans FAKE_CMD la commande d'un faux encodeur nommé « nasfakeenc »
+# qui attend ~30 s. Lien symbolique vers sleep : macOS tue une copie de
+# /bin/sleep (signature invalide) et nomme un script « /bin/bash » ; le lien
+# garde son propre nom dans `ps -o comm`. Mais le sleep multi-appel de uutils
+# (Ubuntu récent) refuse de tourner sous un autre nom : on prend alors un lien
+# vers bash, qui attend sur une FIFO sans lancer de processus enfant.
+_prepare_fake_encoder() {
     local fake="$TEST_TEMP_DIR/nasfakeenc"
     ln -s "$(command -v sleep)" "$fake"
-    bash -c 'trap "" TERM; exec "$1" 30' _ "$fake" &
+    if "$fake" 0 2>/dev/null; then
+        FAKE_CMD=("$fake" 30)
+        return 0
+    fi
+    rm -f "$fake"
+    ln -s "$(command -v bash)" "$fake"
+    mkfifo "$TEST_TEMP_DIR/fake_fifo"
+    FAKE_CMD=("$fake" -c 'trap "" TERM; exec 3<>"$1"; read -r -t 30 -u 3 _' _ "$TEST_TEMP_DIR/fake_fifo")
+}
+
+@test "cleanup: un encodeur descendant qui ignore SIGTERM est tué (SIGKILL après grâce)" {
+    # Faux encodeur au nom unique qui ignore SIGTERM
+    _prepare_fake_encoder
+    bash -c 'trap "" TERM; exec "$@"' _ "${FAKE_CMD[@]}" &
     FAKE_PID=$!
     sleep 0.3
     kill -0 "$FAKE_PID"
@@ -108,9 +124,8 @@ teardown() {
 
 @test "cleanup: sans ps -o (MSYS), les descendants sont trouvés via /proc" {
     [[ -r /proc/self/stat ]] || skip "pas de /proc (macOS)"
-    local fake="$TEST_TEMP_DIR/nasfakeenc"
-    ln -s "$(command -v sleep)" "$fake"
-    bash -c 'trap "" TERM; exec "$1" 30' _ "$fake" &
+    _prepare_fake_encoder
+    bash -c 'trap "" TERM; exec "$@"' _ "${FAKE_CMD[@]}" &
     FAKE_PID=$!
     sleep 0.3
 
@@ -130,10 +145,9 @@ teardown() {
 }
 
 @test "cleanup: un encodeur qui n'est pas un descendant n'est jamais visé" {
-    local fake="$TEST_TEMP_DIR/nasfakeenc"
-    ln -s "$(command -v sleep)" "$fake"
+    _prepare_fake_encoder
     # Double fork : le faux encodeur est rattaché à PID 1, hors de notre arbre
-    ( "$fake" 30 & echo $! > "$TEST_TEMP_DIR/pid"; echo "$BASHPID" > "$TEST_TEMP_DIR/sub" )
+    ( "${FAKE_CMD[@]}" & echo $! > "$TEST_TEMP_DIR/pid"; echo "$BASHPID" > "$TEST_TEMP_DIR/sub" )
     FAKE_PID=$(cat "$TEST_TEMP_DIR/pid")
     local sub_pid i
     sub_pid=$(cat "$TEST_TEMP_DIR/sub")
