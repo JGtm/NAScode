@@ -250,6 +250,15 @@ cleanup() {
     # Petit délai pour laisser les processus finir d'écrire
     sleep 0.2
 
+    # Messages des transferts finis mais pas encore affichés (arrêt pendant
+    # un encodage) : les montrer avant de supprimer leur dossier.
+    if declare -f flush_transfer_messages &>/dev/null; then
+        flush_transfer_messages || true
+    fi
+    if [[ -n "${TRANSFER_MSG_DIR:-}" && -d "$TRANSFER_MSG_DIR" ]]; then
+        rm -rf "$TRANSFER_MSG_DIR" 2>/dev/null || true
+    fi
+
     if [[ "${_INTERRUPTED:-}" == "1" ]]; then
         _cleanup_run_temp_files
     else

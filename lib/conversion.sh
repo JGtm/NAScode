@@ -94,6 +94,10 @@ convert_file() {
         return 0
     fi
     
+    # Moment sûr pour afficher les messages des transferts finis pendant
+    # l'encodage précédent : la barre de ce fichier n'est pas encore affichée.
+    call_if_exists flush_transfer_messages || true
+
     # Compteurs initiaux (variables définies dans counters.sh)
     # shellcheck disable=SC2034
     CURRENT_FILE_NUMBER=$(call_if_exists increment_starting_counter) || CURRENT_FILE_NUMBER=0
