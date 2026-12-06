@@ -284,3 +284,109 @@ teardown() {
     cleanup_transfers
     [ ! -f "$TRANSFER_PIDS_FILE" ]
 }
+
+###########################################################
+# Messages des transferts (file affichée hors barre de progression)
+###########################################################
+
+# Faux corps de transfert : n'écrit qu'un message, comme le remplacement
+# de l'original en fin de transfert.
+_stub_transfer_body() {
+    _finalize_try_move() { printf "%s" "$2"; return 0; }
+    _finalize_log_and_verify() { echo "  MESSAGE_TRANSFERT $1"; }
+}
+
+@test "init_async_transfers: crée le dossier des messages" {
+    init_async_transfers
+
+    [ -n "$TRANSFER_MSG_DIR" ]
+    [ -d "$TRANSFER_MSG_DIR" ]
+}
+
+@test "start_async_transfer: le message ne s'écrit pas dans le terminal" {
+    init_async_transfers
+    _stub_transfer_body
+    local out="$TEST_TEMP_DIR/terminal.txt"
+
+    start_async_transfer "tmp.mkv" "final.mkv" "orig.mkv" "c|1|2|in|log" > "$out" 2>&1
+    wait
+
+    ! grep -q "MESSAGE_TRANSFERT" "$out"
+    run cat "$TRANSFER_MSG_DIR"/*.msg
+    [[ "$output" == *"MESSAGE_TRANSFERT orig.mkv"* ]]
+}
+
+@test "flush_transfer_messages: affiche puis vide la file" {
+    init_async_transfers
+    _stub_transfer_body
+
+    start_async_transfer "t1" "f1" "orig1.mkv" "c|1|2|in|log" > /dev/null 2>&1
+    start_async_transfer "t2" "f2" "orig2.mkv" "c|1|2|in|log" > /dev/null 2>&1
+    wait
+
+    run flush_transfer_messages
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MESSAGE_TRANSFERT orig1.mkv"* ]]
+    [[ "$output" == *"MESSAGE_TRANSFERT orig2.mkv"* ]]
+
+    # Rien n'est affiché deux fois
+    run flush_transfer_messages
+    [ -z "$output" ]
+    [ -z "$(ls -A "$TRANSFER_MSG_DIR")" ]
+}
+
+@test "start_async_transfer: un transfert muet ne laisse aucun fichier" {
+    init_async_transfers
+    _finalize_try_move() { printf "%s" "$2"; return 0; }
+    _finalize_log_and_verify() { :; }
+
+    start_async_transfer "tmp.mkv" "final.mkv" "orig.mkv" "c|1|2|in|log" > /dev/null 2>&1
+    wait
+
+    [ -z "$(ls -A "$TRANSFER_MSG_DIR")" ]
+}
+
+@test "start_async_transfer: un échec du déplacement est quand même journalisé" {
+    init_async_transfers
+    _finalize_try_move() { printf "%s" "$1"; return 1; }
+    _finalize_log_and_verify() { echo "  STATUT_DEPLACEMENT $9"; }
+
+    start_async_transfer "tmp.mkv" "final.mkv" "orig.mkv" "c|1|2|in|log" > /dev/null 2>&1
+    wait
+
+    run flush_transfer_messages
+    [[ "$output" == *"STATUT_DEPLACEMENT 1"* ]]
+}
+
+@test "start_async_transfer: sans dossier de messages, sortie directe" {
+    init_async_transfers
+    TRANSFER_MSG_DIR=""
+    _stub_transfer_body
+    local out="$TEST_TEMP_DIR/terminal.txt"
+
+    start_async_transfer "tmp.mkv" "final.mkv" "orig.mkv" "c|1|2|in|log" > "$out" 2>&1
+    wait
+
+    grep -q "MESSAGE_TRANSFERT orig.mkv" "$out"
+}
+
+@test "wait_all_transfers: affiche les messages en attente" {
+    init_async_transfers
+    _stub_transfer_body
+
+    start_async_transfer "tmp.mkv" "final.mkv" "orig.mkv" "c|1|2|in|log" > /dev/null 2>&1
+
+    run wait_all_transfers
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"MESSAGE_TRANSFERT orig.mkv"* ]]
+}
+
+@test "cleanup_transfers: supprime le dossier des messages" {
+    init_async_transfers
+    local msg_dir="$TRANSFER_MSG_DIR"
+    : > "$msg_dir/oubli.part"
+
+    cleanup_transfers
+
+    [ ! -d "$msg_dir" ]
+}

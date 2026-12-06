@@ -160,6 +160,30 @@ teardown() {
     [ ! -f "$TEST_LOCKFILE" ]
 }
 
+@test "cleanup: affiche les messages de transfert en attente puis supprime leur dossier" {
+    local msg_dir="$TEST_LOCK_DIR/transfer_msgs"
+    mkdir -p "$msg_dir"
+    echo "MESSAGE_EN_ATTENTE" > "$msg_dir/1_2_3.msg"
+    : > "$msg_dir/4_5_6.part"
+
+    run bash -c "
+        source '$LIB_DIR/ui.sh'
+        source '$LIB_DIR/progress.sh'
+        source '$LIB_DIR/lock.sh'
+        source '$LIB_DIR/transfer.sh'
+        LOCKFILE='$TEST_LOCKFILE'
+        STOP_FLAG='$TEST_STOP_FLAG'
+        SCRIPT_DIR='$TEST_SCRIPT_DIR'
+        NO_PROGRESS=true
+        _INTERRUPTED=1
+        TRANSFER_MSG_DIR='$msg_dir'
+        cleanup
+    "
+
+    [[ "$output" == *"MESSAGE_EN_ATTENTE"* ]]
+    [ ! -d "$msg_dir" ]
+}
+
 @test "cleanup: crée le fichier STOP_FLAG seulement si interruption" {
     rm -f "$TEST_STOP_FLAG"
     
