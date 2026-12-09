@@ -187,7 +187,10 @@ should_skip_conversion() {
     print_skip_message "$codec" "$filename" "$file_original"
     
     # Retourner 0 si skip, 1 sinon (sémantique shell : 0=succès=skip)
-    [[ "$CONVERSION_ACTION" == "skip" ]] && return 0 || return 1
+    [[ "$CONVERSION_ACTION" == "skip" ]] || return 1
+    # Mémorisé au journal : le film sort de la queue au prochain lancement
+    call_if_exists attempts_record_skipped "$file_original" || true
+    return 0
 }
 
 # Version avec support du seuil adaptatif pour le mode adaptatif
@@ -208,5 +211,8 @@ should_skip_conversion_adaptive() {
     print_skip_message "$codec" "$filename" "$file_original"
     
     # Retourner 0 si skip, 1 sinon (sémantique shell : 0=succès=skip)
-    [[ "$CONVERSION_ACTION" == "skip" ]] && return 0 || return 1
+    [[ "$CONVERSION_ACTION" == "skip" ]] || return 1
+    # Mémorisé au journal : le film sort de la queue au prochain lancement
+    call_if_exists attempts_record_skipped "$file_original" || true
+    return 0
 }

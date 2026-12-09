@@ -6,6 +6,7 @@
 #   date  résultat  empreinte  profil  taille_source  taille_sortie  gain%  chemin
 # résultat : converted (publiée) | heavier (gain sous le seuil, envoyée dans _Heavier)
 #            | error (échec ; jamais filtré, sert au cumul du résumé)
+#            | skipped (pas de conversion nécessaire : déjà optimisé, pas de vidéo)
 #
 # Au lancement suivant, un film dont la dernière tentative est "heavier" sort
 # de la queue si :
@@ -21,6 +22,9 @@
 # nouveau fichier : retenté. Une erreur après la conversion (ex. remplacement
 # de la source raté) la fait retenter.
 # --retry-heavier ne s'applique pas aux films déjà convertis.
+# Un film écarté sans conversion (déjà optimisé, pas de vidéo) sort aussi de la
+# queue tant que sa taille et les paramètres n'ont pas changé : il n'est plus
+# réanalysé à chaque lancement. Ces lignes ne comptent pas dans le cumul.
 # Les erreurs sont notées pour le cumul mais toujours retentées : elles viennent
 # souvent d'un bug corrigé depuis. Une interruption (Ctrl+C, crash) n'est pas notée.
 #
@@ -86,6 +90,14 @@ attempts_record() {
     return 0
 }
 
+# Note un film écarté sans conversion (déjà optimisé, pas de vidéo).
+# Usage: attempts_record_skipped <source>
+attempts_record_skipped() {
+    local path="$1"
+    [[ -f "$path" ]] || return 0
+    attempts_record skipped "$path" "$(get_file_size_bytes "$path")" 0
+}
+
 # Note un échec de conversion (sauf interruption volontaire : Ctrl+C, arrêt).
 # Usage: attempts_record_error <source>
 attempts_record_error() {
@@ -97,9 +109,10 @@ attempts_record_error() {
 }
 
 # Filtre des lignes d'index ("taille<TAB>chemin") lues sur stdin : retire les
-# films déjà convertis ou déjà tentés sans gain avec les mêmes paramètres, et
-# écrit dans <fichier_ignorés> une ligne "motif<TAB>chemin" par film retiré
-# (motif : C = déjà converti, H = sans gain).
+# films déjà convertis, déjà tentés sans gain ou déjà écartés sans conversion
+# avec les mêmes paramètres, et écrit dans <fichier_ignorés> une ligne
+# "motif<TAB>chemin" par film retiré (motif : C = déjà converti, H = sans gain,
+# S = conversion inutile).
 # Usage: attempts_filter_index_lines <fichier_ignorés>
 attempts_filter_index_lines() {
     local skipped_file="$1"
@@ -139,9 +152,13 @@ attempts_filter_index_lines() {
                 print "C\t" path > skipped
                 next
             }
-            if (retry != "true" && (path in last)) {
+            if (path in last) {
                 split(last[path], a, "\t")
-                if (a[2] == "heavier" && a[3] == fp && a[5] == size && a[7] + 0 < thr + 0) {
+                if (a[2] == "skipped" && a[3] == fp && a[5] == size) {
+                    print "S\t" path > skipped
+                    next
+                }
+                if (retry != "true" && a[2] == "heavier" && a[3] == fp && a[5] == size && a[7] + 0 < thr + 0) {
                     print "H\t" path > skipped
                     next
                 }
@@ -150,7 +167,8 @@ attempts_filter_index_lines() {
         }'
 }
 
-# Le film a-t-il une entrée (quels que soient les paramètres) dans le journal ?
+# Le film a-t-il une tentative (quels que soient les paramètres) dans le journal ?
+# Les films écartés sans conversion ne comptent pas.
 # Sert à ne pas laisser l'ancien anti-boucle (fichier dans _Heavier) bloquer un
 # film que le journal autorise à retenter.
 attempts_has_entry() {
@@ -158,7 +176,7 @@ attempts_has_entry() {
     file=$(_attempts_file)
     [[ -s "$file" ]] || return 1
     awk -F'\t' -v p="$path" '
-        /^#/ { next }
+        /^#/ || $2 == "skipped" { next }
         { q = $8; for (i = 9; i <= NF; i++) q = q "\t" $i; if (q == p) { found = 1; exit } }
         END { exit found ? 0 : 1 }' "$file"
 }
@@ -340,6 +358,8 @@ attempts_campaign_totals() {
         function reset() { delete res; delete sb; delete ob; first = ""; old = 0 }
         $1 == "#END" { if ($3 == src) reset(); next }
         /^#/ { next }
+        # Écarté sans conversion : pas une tentative, ne change pas le cumul
+        $2 == "skipped" { next }
         {
             p = $8; for (i = 9; i <= NF; i++) p = p "\t" $i
             if (index(p, root) != 1) next

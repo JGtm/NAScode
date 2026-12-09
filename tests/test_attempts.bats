@@ -126,12 +126,82 @@ C' ]
 
 @test "rapport: les films écartés sont notés au log de session avec leur motif" {
     export ATTEMPTS_SKIPPED_FILE="$LOG_DIR/skipped_report"
-    printf 'H\t/z/Batman.mkv\nC\t/z/Hook.mkv\n' > "$ATTEMPTS_SKIPPED_FILE"
+    printf 'H\t/z/Batman.mkv\nC\t/z/Hook.mkv\nS\t/z/Dune.mkv\n' > "$ATTEMPTS_SKIPPED_FILE"
     source "$LIB_DIR/queue.sh"
     _report_attempts_skipped
-    grep -q "SKIPPED (Already tried, no gain) | /z/Batman.mkv" "$LOG_SESSION"
-    grep -q "SKIPPED (Already converted) | /z/Hook.mkv" "$LOG_SESSION"
+    grep -q "FILTERED (Already tried, no gain) | /z/Batman.mkv" "$LOG_SESSION"
+    grep -q "FILTERED (Already converted) | /z/Hook.mkv" "$LOG_SESSION"
+    grep -q "FILTERED (Already skipped, no conversion needed) | /z/Dune.mkv" "$LOG_SESSION"
+    # Déjà traités lors d'un lancement précédent : pas recomptés dans SKIP
+    run grep -c " | SKIPPED" "$LOG_SESSION"
+    [ "$output" = "0" ]
     [ ! -e "$ATTEMPTS_SKIPPED_FILE" ]
+}
+
+###########################################################
+# Films écartés sans conversion (déjà optimisés, pas de vidéo)
+###########################################################
+
+@test "écarté: film déjà optimisé → sort de la queue au lancement suivant" {
+    attempts_record skipped "/z/Dune.mkv" 4000 0
+    run _filter $'4000\t/z/Dune.mkv' $'5000\t/z/Autre.mkv'
+    [ "$output" = "/z/Autre.mkv" ]
+    grep -q $'^S\t/z/Dune.mkv$' "$LOG_DIR/skipped"
+}
+
+@test "écarté: autres paramètres ou autre taille → réanalysé" {
+    attempts_record skipped "/z/Dune.mkv" 4000 0
+    CRF_VALUE=26 run _filter $'4000\t/z/Dune.mkv'
+    [ "$output" = "/z/Dune.mkv" ]
+    run _filter $'4100\t/z/Dune.mkv'
+    [ "$output" = "/z/Dune.mkv" ]
+}
+
+@test "écarté: --retry-heavier ne le réanalyse pas" {
+    attempts_record skipped "/z/Dune.mkv" 4000 0
+    RETRY_HEAVIER=true run _filter $'4000\t/z/Dune.mkv'
+    [ -z "$output" ]
+}
+
+@test "écarté: attempts_record_skipped note la taille réelle du fichier" {
+    local f="$TEST_TEMP_DIR/Dune.mkv"
+    printf 'x%.0s' {1..123} > "$f"
+    attempts_record_skipped "$f"
+    run awk -F'\t' '$2 == "skipped" { print $5 "|" $6 "|" $8 }' "$ATTEMPTS_FILE"
+    [ "$output" = "123|0|$f" ]
+    # Fichier absent : rien n'est noté
+    attempts_record_skipped "$TEST_TEMP_DIR/absent.mkv"
+    [ "$(grep -c skipped "$ATTEMPTS_FILE")" -eq 1 ]
+}
+
+@test "écarté: ne compte ni dans le cumul ni pour l'anti-boucle _Heavier" {
+    attempts_record converted "/z/A.mkv" 4000 2000
+    attempts_record skipped "/z/A.mkv" 2000 0      # source remplacée puis réanalysée
+    attempts_record skipped "/z/B.mkv" 3000 0
+    export ATTEMPTS_START_LINE=0
+    run attempts_campaign_totals
+    IFS='|' read -r nc before after nh first old ne <<< "$output"
+    [ "$nc" -eq 1 ]
+    [ "$before" -eq 4000 ]
+    [ "$nh" -eq 0 ]
+    run attempts_has_entry "/z/B.mkv"
+    [ "$status" -eq 1 ]
+}
+
+@test "écarté: la décision de skip est notée au journal" {
+    source "$LIB_DIR/skip_decision.sh"
+    local f="$TEST_TEMP_DIR/Dune.mkv"
+    printf 'x%.0s' {1..50} > "$f"
+    _determine_conversion_mode() { CONVERSION_ACTION=skip; }
+    print_skip_message() { :; }
+    should_skip_conversion_adaptive hevc 1000 Dune.mkv "$f"
+    grep -q $'\tskipped\t' "$ATTEMPTS_FILE"
+    # Conversion nécessaire : rien n'est noté
+    _determine_conversion_mode() { CONVERSION_ACTION=full; }
+    : > "$ATTEMPTS_FILE"
+    run should_skip_conversion_adaptive hevc 1000 Dune.mkv "$f"
+    [ "$status" -eq 1 ]
+    [ ! -s "$ATTEMPTS_FILE" ]
 }
 
 @test "filtre: source modifiée (autre taille) → retentée" {

@@ -105,30 +105,73 @@ _build_queue_from_index() {
 }
 
 # Annonce les films retirés par le journal des tentatives et les note dans le
-# log de session (comptés dans SKIP au résumé).
+# log de session. Notés FILTERED et non SKIPPED : déjà traités lors d'un
+# lancement précédent, ils ne sont pas recomptés dans SKIP au résumé.
 _report_attempts_skipped() {
     local f="${ATTEMPTS_SKIPPED_FILE:-}"
     [[ -n "$f" && -f "$f" ]] || return 0
-    local nh nc
+    local nh nc ns
     nh=$(grep -c $'^H	' "$f" 2>/dev/null) || nh=0
     nc=$(grep -c $'^C	' "$f" 2>/dev/null) || nc=0
-    if (( nh + nc > 0 )); then
+    ns=$(grep -c $'^S	' "$f" 2>/dev/null) || ns=0
+    if (( nh + nc + ns > 0 )); then
         if [[ -n "${LOG_SESSION:-}" ]]; then
             local now kind p
             now=$(date '+%Y-%m-%d %H:%M:%S')
             while IFS=$'	' read -r kind p; do
                 case "$kind" in
-                    H) echo "$now | SKIPPED (Already tried, no gain) | $p" ;;
-                    C) echo "$now | SKIPPED (Already converted) | $p" ;;
+                    H) echo "$now | FILTERED (Already tried, no gain) | $p" ;;
+                    C) echo "$now | FILTERED (Already converted) | $p" ;;
+                    S) echo "$now | FILTERED (Already skipped, no conversion needed) | $p" ;;
                 esac
             done < "$f" >> "$LOG_SESSION" 2>/dev/null || true
         fi
         if [[ "${NO_PROGRESS:-false}" != true ]]; then
             (( nh > 0 )) && print_info "$(msg MSG_ATTEMPTS_SKIPPED "$nh")"
             (( nc > 0 )) && print_info "$(msg MSG_ATTEMPTS_SKIPPED_CONVERTED "$nc")"
+            (( ns > 0 )) && print_info "$(msg MSG_ATTEMPTS_SKIPPED_OPTIMIZED "$ns")"
         fi
     fi
     rm -f "$f" 2>/dev/null || true
+    return 0
+}
+
+# Retire de l'INDEX réutilisé les fichiers qui n'existent plus (supprimés,
+# renommés, remplacés par une version d'une autre extension). Sans ce tri, ils
+# revenaient à chaque lancement avec « Fichier introuvable ».
+# Si aucun fichier n'est trouvé, la source est sans doute injoignable :
+# l'INDEX est laissé tel quel.
+_prune_missing_from_index() {
+    [[ -s "${INDEX:-}" ]] || return 0
+    local present="$INDEX.present" missing="$INDEX.missing"
+    local line path
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        path="${line#*$'\t'}"
+        path="${path//$'\r'/}"
+        if [[ -f "$path" ]]; then
+            printf '%s\n' "$line" >&3
+        else
+            printf '%s\n' "$path" >&4
+        fi
+    done < "$INDEX" 3> "$present" 4> "$missing"
+
+    local n_missing n_present
+    n_missing=$(wc -l < "$missing" | tr -d '[:space:]')
+    n_present=$(wc -l < "$present" | tr -d '[:space:]')
+    if (( n_missing > 0 && n_present > 0 )); then
+        mv -f "$present" "$INDEX"
+        cut -f2- "$INDEX" > "$INDEX_READABLE"
+        if [[ -n "${LOG_SESSION:-}" ]]; then
+            local now
+            now=$(date '+%Y-%m-%d %H:%M:%S')
+            while IFS= read -r path; do
+                echo "$now | FILTERED (File not found, removed from index) | $path"
+            done < "$missing" >> "$LOG_SESSION" 2>/dev/null || true
+        fi
+        [[ "${NO_PROGRESS:-false}" != true ]] && print_info "$(msg MSG_QUEUE_MISSING_PRUNED "$n_missing")"
+    fi
+    rm -f "$present" "$missing" 2>/dev/null || true
     return 0
 }
 
@@ -308,11 +351,11 @@ build_queue() {
     
     # Priorité 1 : Utiliser une queue personnalisée (crée INDEX)
     if _handle_custom_queue; then
-        :
+        _prune_missing_from_index
     # Priorité 2 : Réutiliser l'INDEX existant (avec demande à l'utilisateur)
     elif _handle_existing_index; then
-        # L'INDEX existant a été accepté, rien à faire
-        :
+        # L'INDEX existant a été accepté : il peut citer des fichiers disparus depuis
+        _prune_missing_from_index
     # Priorité 3 : Générer un nouvel INDEX
     else
         _generate_index
