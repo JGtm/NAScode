@@ -206,6 +206,38 @@ teardown() {
 }
 
 ###########################################################
+# Tests de _prune_missing_from_index()
+###########################################################
+
+@test "_prune_missing_from_index: retire de l'index les fichiers disparus" {
+    printf '%s\n' "7	$TEST_VIDEO_DIR/movie.mkv" "9	$TEST_VIDEO_DIR/gone.mkv" \
+        "7	$TEST_VIDEO_DIR/season1/ep01.mkv" > "$INDEX"
+    LOG_SESSION="$LOG_DIR/session.log"
+    : > "$LOG_SESSION"
+    _prune_missing_from_index
+    [ "$(wc -l < "$INDEX")" -eq 2 ]
+    ! grep -q "gone.mkv" "$INDEX"
+    ! grep -q "gone.mkv" "$INDEX_READABLE"
+    grep -q "FILTERED (File not found, removed from index) | $TEST_VIDEO_DIR/gone.mkv" "$LOG_SESSION"
+    [ ! -e "$INDEX.present" ]
+    [ ! -e "$INDEX.missing" ]
+}
+
+@test "_prune_missing_from_index: source injoignable (aucun fichier trouvé) → index intact" {
+    printf '%s\n' "9	/absent/a.mkv" "9	/absent/b.mkv" > "$INDEX"
+    _prune_missing_from_index
+    [ "$(wc -l < "$INDEX")" -eq 2 ]
+}
+
+@test "_prune_missing_from_index: index sans disparu → inchangé" {
+    printf '%s\n' "7	$TEST_VIDEO_DIR/movie.mkv" > "$INDEX"
+    local before
+    before=$(cat "$INDEX")
+    _prune_missing_from_index
+    [ "$(cat "$INDEX")" = "$before" ]
+}
+
+###########################################################
 # Tests de _build_queue_from_index()
 ###########################################################
 
