@@ -229,6 +229,44 @@ teardown() {
     [ "$(wc -l < "$INDEX")" -eq 2 ]
 }
 
+@test "_prune_missing_from_index: dossier supprimé et chemin accentué" {
+    mkdir -p "$TEST_VIDEO_DIR/L'Âge de glace"
+    echo x > "$TEST_VIDEO_DIR/L'Âge de glace/La chasse aux œufs.avi"
+    printf '%s\n' "7	$TEST_VIDEO_DIR/movie.mkv" \
+        "9	$TEST_VIDEO_DIR/L'Âge de glace/La chasse aux œufs.avi" \
+        "9	$TEST_VIDEO_DIR/dossier_supprime/a.mkv" > "$INDEX"
+    _prune_missing_from_index
+    [ "$(wc -l < "$INDEX")" -eq 2 ]
+    grep -q "aux œufs.avi" "$INDEX"
+    ! grep -q "dossier_supprime" "$INDEX"
+    [ ! -e "$INDEX.listing" ]
+}
+
+@test "_prune_missing_from_index: source finie par // (fichiers à la racine gardés)" {
+    printf '%s\n' "7	$TEST_VIDEO_DIR//movie.mkv" "9	$TEST_VIDEO_DIR//gone.mkv" > "$INDEX"
+    _prune_missing_from_index
+    [ "$(wc -l < "$INDEX")" -eq 1 ]
+    grep -q "movie.mkv" "$INDEX"
+}
+
+@test "_prune_missing_from_index: dossier non listable → ses films sont gardés" {
+    [[ "$(id -u 2>/dev/null)" == 0 ]] && skip "root lit tout"
+    mkdir -p "$TEST_VIDEO_DIR/verrou"
+    echo x > "$TEST_VIDEO_DIR/verrou/a.mkv"
+    printf '%s\n' "7	$TEST_VIDEO_DIR/movie.mkv" "9	$TEST_VIDEO_DIR/verrou/a.mkv" \
+        "9	$TEST_VIDEO_DIR/gone.mkv" > "$INDEX"
+    chmod 111 "$TEST_VIDEO_DIR/verrou"
+    if find "$TEST_VIDEO_DIR/verrou" -maxdepth 1 >/dev/null 2>&1; then
+        chmod 755 "$TEST_VIDEO_DIR/verrou"
+        skip "droits POSIX non appliqués sur ce système de fichiers"
+    fi
+    _prune_missing_from_index
+    chmod 755 "$TEST_VIDEO_DIR/verrou"
+    grep -q "verrou/a.mkv" "$INDEX"
+    ! grep -q "gone.mkv" "$INDEX"
+    [ ! -e "$INDEX.unlisted" ]
+}
+
 @test "_prune_missing_from_index: index sans disparu → inchangé" {
     printf '%s\n' "7	$TEST_VIDEO_DIR/movie.mkv" > "$INDEX"
     local before

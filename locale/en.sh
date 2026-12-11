@@ -379,6 +379,7 @@ MSG_ATTEMPTS_SKIPPED="%s film(s) already tried without savings with these settin
 MSG_ATTEMPTS_SKIPPED_CONVERTED="%s film(s) already converted with these settings: skipped"
 MSG_ATTEMPTS_SKIPPED_OPTIMIZED="%s film(s) not needing conversion with these settings (seen in a previous run): skipped"
 MSG_QUEUE_MISSING_PRUNED="%s indexed file(s) not found (deleted or renamed): removed from the index"
+MSG_QUEUE_CHECKING_INDEX="Checking that the %s indexed files still exist…"
 MSG_ATTEMPTS_SEEDED="Attempt log initialised from previous runs: %s converted, %s with no savings, %s error(s) (Converted_Heavier can be emptied)"
 
 ###########################################################

@@ -141,20 +141,63 @@ _report_attempts_skipped() {
 # revenaient à chaque lancement avec « Fichier introuvable ».
 # Si aucun fichier n'est trouvé, la source est sans doute injoignable :
 # l'INDEX est laissé tel quel.
+# Chaque dossier de l'INDEX est lu une seule fois : tester les fichiers un par
+# un coûtait ~0,15 s chacun sur un partage réseau (~2 min pour 730 films),
+# contre quelques secondes pour lister la vingtaine de dossiers concernés.
 _prune_missing_from_index() {
     [[ -s "${INDEX:-}" ]] || return 0
-    local present="$INDEX.present" missing="$INDEX.missing"
-    local line path
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ -n "$line" ]] || continue
-        path="${line#*$'\t'}"
-        path="${path//$'\r'/}"
-        if [[ -f "$path" ]]; then
-            printf '%s\n' "$line" >&3
-        else
-            printf '%s\n' "$path" >&4
+    local present="$INDEX.present" missing="$INDEX.missing" listing="$INDEX.listing"
+    local dir
+
+    if [[ "${NO_PROGRESS:-false}" != true ]]; then
+        print_status "$(msg MSG_QUEUE_CHECKING_INDEX "$(grep -c . "$INDEX" || true)")"
+    fi
+
+    # Dossier d'un chemin de l'INDEX ("." sans dossier, "/" à la racine).
+    # Les "//" sont ramenés à "/" pour comparer : une SOURCE finie par "/" les
+    # produit à l'indexation, pas au listage d'un dossier.
+    local awk_lib='
+        function norm(s) { gsub(/\/\/+/, "/", s); return s }
+        function path_of(line,   p) { p = substr(line, index(line, "\t") + 1); gsub(/\r/, "", p); return p }
+        function dir_of(p,   d) {
+            if (p !~ /\//) return "."
+            d = p; sub(/\/[^\/]*$/, "", d); sub(/\/+$/, "", d)
+            return d == "" ? "/" : d
+        }'
+
+    # Fichiers présents dans les dossiers cités par l'INDEX. Un dossier dont le
+    # listage échoue (droits, coupure réseau) est noté à part : ses films sont
+    # gardés, comme avant, plutôt que retirés à tort.
+    local failed="$INDEX.unlisted"
+    : > "$listing"
+    : > "$failed"
+    while IFS= read -r dir; do
+        [[ -d "$dir" ]] || continue
+        if ! find "$dir" -mindepth 1 -maxdepth 1 -type f -print >> "$listing" 2>/dev/null; then
+            printf '%s\n' "$dir" >> "$failed"
         fi
-    done < "$INDEX" 3> "$present" 4> "$missing"
+    done < <(LC_ALL=C awk "$awk_lib"'
+        NF { d = dir_of(path_of($0)); if (!(d in seen)) { seen[d] = 1; print d } }' "$INDEX")
+
+    # Chemins passés par l'environnement : awk -v interpréterait les "\".
+    IDX_PRESENT="$present" IDX_MISSING="$missing" IDX_LISTING="$listing" IDX_FAILED="$failed" \
+    LC_ALL=C awk "$awk_lib"'
+        BEGIN {
+            present = ENVIRON["IDX_PRESENT"]; missing = ENVIRON["IDX_MISSING"]
+            listing = ENVIRON["IDX_LISTING"]; failed = ENVIRON["IDX_FAILED"]
+            while ((getline l < listing) > 0) found[norm(l)] = 1
+            close(listing)
+            while ((getline l < failed) > 0) unlisted[l] = 1
+            close(failed)
+            printf "" > present; printf "" > missing
+        }
+        NF {
+            p = path_of($0); q = norm(p)
+            # Chemin sans dossier (index ancien ou fait à la main) : find écrit "./nom"
+            if ((q in found) || (p !~ /\// && ("./" p) in found) || (dir_of(p) in unlisted)) print > present
+            else print p > missing
+        }' "$INDEX"
+    rm -f "$listing" "$failed" 2>/dev/null || true
 
     local n_missing n_present
     n_missing=$(wc -l < "$missing" | tr -d '[:space:]')
