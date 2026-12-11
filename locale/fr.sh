@@ -377,6 +377,7 @@ MSG_ATTEMPTS_SKIPPED="%s film(s) déjà tenté(s) sans gain avec ces paramètres
 MSG_ATTEMPTS_SKIPPED_CONVERTED="%s film(s) déjà converti(s) avec ces paramètres : ignoré(s)"
 MSG_ATTEMPTS_SKIPPED_OPTIMIZED="%s film(s) sans besoin de conversion avec ces paramètres (vu lors d'un lancement précédent) : ignoré(s)"
 MSG_QUEUE_MISSING_PRUNED="%s fichier(s) de l'index introuvable(s) (supprimé(s) ou renommé(s)) : retiré(s) de l'index"
+MSG_QUEUE_CHECKING_INDEX="Vérification de la présence des %s fichiers de l'index…"
 MSG_ATTEMPTS_SEEDED="Journal des tentatives amorcé depuis les runs précédents : %s converti(s), %s sans gain, %s erreur(s) (Converted_Heavier peut être vidé)"
 
 ###########################################################
