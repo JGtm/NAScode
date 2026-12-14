@@ -170,6 +170,13 @@ convert_file() {
             _mark_processed_once
             return 0
         fi
+        # Pas la place de traiter ce film : écarté avant de réserver un créneau
+        # --limit, pour que le candidat suivant prenne sa place.
+        if ! _check_disk_space "$file_original"; then
+            [[ "$LIMIT_FILES" -gt 0 ]] && call_if_exists update_queue || true
+            _mark_processed_once
+            return 1
+        fi
         # Réserver le slot limite
         if [[ "${LIMIT_FILES:-0}" -gt 0 ]]; then
             local _slot
@@ -223,6 +230,13 @@ convert_file() {
 
         print_conversion_required "$v_codec" "$v_bitrate"
 
+        # Pas la place de traiter ce film : écarté avant de réserver un créneau
+        # --limit, pour que le candidat suivant prenne sa place.
+        if ! _check_disk_space "$file_original"; then
+            [[ "$LIMIT_FILES" -gt 0 ]] && call_if_exists update_queue || true
+            _mark_processed_once
+            return 1
+        fi
         # Réserver le slot limite après l'analyse (évite les slots "gâchés")
         if [[ "${LIMIT_FILES:-0}" -gt 0 ]]; then
             local _slot
@@ -237,11 +251,6 @@ convert_file() {
         _setup_temp_files_and_logs "$filename" "$file_original" "$final_dir"
     fi
 
-    if ! _check_disk_space "$file_original"; then
-        _mark_processed_once
-        return 1
-    fi
-    
     local size_before_mb
     size_before_mb=$(du -m "$file_original" | awk '{print $1}')
     

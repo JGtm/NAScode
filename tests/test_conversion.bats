@@ -351,6 +351,46 @@ STUB
 # Tests de _check_disk_space()
 ###########################################################
 
+# Simule l'espace libre de TMP_DIR (en Mo) via un faux df.
+_fake_df() {
+    export FAKE_FREE_MB="$1"
+    df() { printf 'Filesystem 1M-blocks Used Available Use%% Mounted on\n/dev/x 100000 1 %s 1%% /\n' "$FAKE_FREE_MB"; }
+}
+
+@test "_check_disk_space: film plus gros que l'espace libre → écarté avec un message" {
+    local film="$TEST_TEMP_DIR/gros.mkv"
+    # Film de 20 Go simulé par un faux get_file_size_bytes
+    touch "$film"
+    get_file_size_bytes() { echo $((20 * 1024 * 1048576)); }
+    _fake_df 10000
+
+    run _check_disk_space "$film"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"gros.mkv"* ]]
+    [[ "$output" == *"10000"* ]]
+}
+
+@test "_check_disk_space: film qui tient (copie + sortie + marge) → accepté" {
+    local film="$TEST_TEMP_DIR/petit.mkv"
+    touch "$film"
+    get_file_size_bytes() { echo $((4 * 1024 * 1048576)); }
+    # 4 Go x 150 % + 2048 Mo de marge = 8192 Mo
+    _fake_df 8192
+
+    run _check_disk_space "$film"
+    [ "$status" -eq 0 ]
+
+    _fake_df 8191
+    run _check_disk_space "$film"
+    [ "$status" -eq 1 ]
+}
+
+@test "_check_disk_space: marge fixe seule sous le seuil → écarté comme avant" {
+    _fake_df 100
+    run _check_disk_space "/source/test.mkv"
+    [ "$status" -eq 1 ]
+}
+
 @test "_check_disk_space: retourne 0 si assez d'espace" {
     # TMP_DIR et MIN_TMP_FREE_MB sont readonly, utiliser les valeurs par défaut
     run _check_disk_space "/source/test.mkv"

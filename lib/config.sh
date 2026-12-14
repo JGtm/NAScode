@@ -151,7 +151,10 @@ EXCLUDES=("./logs" "./*.sh" "./*.txt" "./Converted" "./samples" "./tests" "../Co
 
 # ----- Paramètres système -----
 readonly TMP_DIR="${NASCODE_TMP_DIR:-${NASCODE_RUNTIME_DIR:-/tmp}/video_convert}"
-readonly MIN_TMP_FREE_MB=2048  # Espace libre requis en MB dans TMP_DIR
+readonly MIN_TMP_FREE_MB=2048  # Marge d'espace libre requise en MB dans TMP_DIR
+# Espace requis en plus de la marge, en % de la taille du film à traiter :
+# sa copie locale (100) + sa sortie (estimée à la moitié).
+TMP_FREE_SOURCE_PERCENT=150
 
 # ----- Paramètres de conversion -----
 # Le seuil de skip est maintenant dynamique : MAXRATE_KBPS * (1 + SKIP_TOLERANCE_PERCENT%)
