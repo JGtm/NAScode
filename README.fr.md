@@ -41,7 +41,7 @@ Defaults importants (issus de la config) :
 Modes disponibles (`-m`) : `serie` (défaut), `film`, `adaptatif`, `gaming` (contenu high-motion : replays, captures de jeux), `adaptatif-vmaf` (AV1 : CRF par scène piloté par VMAF). Détails : [docs/fr/CONFIG.md](docs/fr/CONFIG.md).
 
 Options pratiques :
-- `--replace` : remplace la source par le fichier converti, uniquement après transfert vérifié, gain réel et durée identique (jamais sur un extrait).
+- `--replace` : remplace la source par le fichier converti, uniquement après transfert vérifié, gain réel et durée identique (jamais sur un extrait). La copie locale est supprimée après le remplacement ; un remplacement interrompu reprend au lancement suivant sans réencoder, et une sortie sans gain est supprimée au lieu d'aller dans `Converted_Heavier/`.
 - `--retry-heavier` : retente les films déjà convertis sans gain suffisant (sinon écartés par `logs/Attempts.tsv`, voir « Logs & sortie »).
 - `--keep-metadata` : conserve les métadonnées, les chapitres et la date de modification de la source.
 

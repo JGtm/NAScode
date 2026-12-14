@@ -165,6 +165,11 @@ _finalize_preserve_mtime() {
 # REMPLACEMENT DE L'ORIGINAL (--replace)
 ###########################################################
 
+# Marqueur "<copie locale>.replace-pending" : posé à côté de la copie locale tant
+# que son remplacement n'a pas abouti. Contenu : taille en octets de la source
+# d'origine. (Suffixe écrit en dur : les fonctions sont aussi exportées vers des
+# shells enfants, où une variable de module n'existerait pas.)
+
 # Remplace le fichier source par sa version convertie, à côté de l'original.
 # Appelé uniquement après un transfert vérifié (status OK/SKIPPED).
 #
@@ -253,13 +258,65 @@ _finalize_replace_original() {
     # Cible en place : supprimer l'original s'il portait un autre nom, puis
     # la copie locale devenue inutile.
     [[ "$target" != "$file_original" ]] && rm -f "$file_original" 2>/dev/null
-    rm -f "$final_actual" 2>/dev/null || true
+    rm -f "$final_actual" "${final_actual}.replace-pending" 2>/dev/null || true
 
     if [[ "${NO_PROGRESS:-false}" != true ]]; then
         print_success "$(msg MSG_FINAL_REPLACED "$target")"
     fi
     if [[ -n "${LOG_SESSION:-}" ]]; then
         echo "$(date '+%Y-%m-%d %H:%M:%S') | REPLACED | $file_original -> $target | size:${original_bytes}B->${converted_bytes}B" >> "$LOG_SESSION" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# Termine un remplacement resté en attente : la copie convertie est déjà dans
+# OUTPUT_DIR (coupure pendant la copie vers le NAS, ou refus passager au run
+# précédent) et l'original est toujours en place. Aucun réencodage : les
+# garde-fous de _finalize_replace_original s'appliquent tels quels.
+#
+# La reprise exige le marqueur posé par le run qui a produit la copie, et une
+# source de la même taille qu'alors. Une copie sans marqueur (ancien run sans
+# --replace) ou une source changée entre-temps (autre fichier du même nom) ne
+# sont jamais utilisées pour écraser un original.
+#
+# Usage : _finalize_resume_replace <file_original> <copie_locale>
+# Retour : 0 remplacé | 1 non applicable | 2 refusé (copie locale conservée)
+_finalize_resume_replace() {
+    local file_original="$1"
+    local local_copy="$2"
+
+    [[ "${REPLACE_ORIGINAL:-false}" == true ]] || return 1
+    [[ "${DRYRUN:-false}" == true || "${SAMPLE_MODE:-false}" == true ]] && return 1
+    [[ -f "$file_original" && -f "$local_copy" ]] || return 1
+
+    local marker="${local_copy}.replace-pending"
+    [[ -f "$marker" ]] || return 1
+
+    # Tailles lues avant le remplacement, qui change la source.
+    local src_bytes out_bytes expected_bytes=""
+    src_bytes=$(get_file_size_bytes "$file_original")
+    out_bytes=$(get_file_size_bytes "$local_copy")
+    IFS= read -r expected_bytes < "$marker" 2>/dev/null || true
+    if [[ ! "$expected_bytes" =~ ^[0-9]+$ || "$expected_bytes" -le 0 || "$expected_bytes" -ne "$src_bytes" ]]; then
+        if [[ -n "${LOG_SESSION:-}" ]]; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') | WARNING: REPLACE_RESUME_SKIPPED | $file_original | reason:source_changed (${expected_bytes:-?}B->${src_bytes}B)" >> "$LOG_SESSION" 2>/dev/null || true
+        fi
+        return 1
+    fi
+
+    _finalize_replace_original "$file_original" "$local_copy" || return 2
+
+    # SUCCESS : le film compte dans le résumé du run, comme une conversion publiée.
+    if [[ -n "${LOG_SESSION:-}" ]]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') | REPLACE_RESUMED | $file_original <- $local_copy" >> "$LOG_SESSION" 2>/dev/null || true
+        echo "$(date '+%Y-%m-%d %H:%M:%S') | SUCCESS | $file_original → $local_copy | $((src_bytes / 1048576))MB → $((out_bytes / 1048576))MB" >> "$LOG_SESSION" 2>/dev/null || true
+    fi
+    if declare -f atomic_add_int_to_file &>/dev/null; then
+        [[ -n "${TOTAL_SIZE_BEFORE_FILE:-}" ]] && atomic_add_int_to_file "$TOTAL_SIZE_BEFORE_FILE" "$src_bytes"
+        [[ -n "${TOTAL_SIZE_AFTER_FILE:-}" ]] && atomic_add_int_to_file "$TOTAL_SIZE_AFTER_FILE" "$out_bytes"
+    fi
+    if declare -f attempts_record &>/dev/null; then
+        attempts_record converted "$file_original" "$src_bytes" "$out_bytes"
     fi
     return 0
 }
@@ -404,21 +461,38 @@ _finalize_log_and_verify() {
         fi
     fi
 
-    # Journal des tentatives (reprise) : avant --replace, qui change la source.
+    # Issue à noter au journal des tentatives (reprise). Les tailles sont lues
+    # ici, avant --replace, qui change la source.
     # Sortie dans _Heavier = tentative sans gain suffisant, à ne pas refaire.
-    if [[ "$verify_status" == "OK" || "$verify_status" == "SKIPPED" ]] && [[ -e "$final_actual" ]] \
-        && declare -f attempts_record &>/dev/null; then
+    local attempt_result="" attempt_src_bytes=0
+    if [[ "$verify_status" == "OK" || "$verify_status" == "SKIPPED" ]] && [[ -e "$final_actual" ]]; then
         local heavy_root="${OUTPUT_DIR%/}${HEAVY_OUTPUT_DIR_SUFFIX:-_Heavier}"
-        local attempt_result="converted"
+        attempt_result="converted"
         [[ -n "${OUTPUT_DIR:-}" && "$(_posix_drive_path "$final_actual")" == "$(_posix_drive_path "$heavy_root")"/* ]] && attempt_result="heavier"
-        local attempt_src_bytes=0
         [[ -e "$file_original" ]] && attempt_src_bytes=$(get_file_size_bytes "$file_original")
-        attempts_record "$attempt_result" "$file_original" "$attempt_src_bytes" "$size_after_bytes"
     fi
 
-    # --replace : en dernier, une fois les compteurs calculés sur l'original.
+    # --replace : une fois les compteurs calculés sur l'original.
+    # replaced : true = original remplacé | false = refusé ou non tenté.
+    local replaced=false
     if [[ "$verify_status" == "OK" || "$verify_status" == "SKIPPED" ]] && [[ "$move_status" == "0" ]]; then
-        _finalize_replace_original "$file_original" "$final_actual" || true
+        # Marqueur de remplacement en attente : lie la copie locale à la source
+        # dont elle est issue (taille). Sans lui, aucune reprise au run suivant.
+        if [[ "${REPLACE_ORIGINAL:-false}" == true && "$attempt_result" == "converted" ]]; then
+            printf '%s\n' "$attempt_src_bytes" > "${final_actual}.replace-pending" 2>/dev/null || true
+        fi
+        _finalize_replace_original "$file_original" "$final_actual" && replaced=true
+    fi
+
+    # Journal : avec --replace, « converted » n'est noté qu'une fois l'original
+    # remplacé. Une coupure pendant la copie vers le NAS ne note donc rien : le
+    # film reste dans la queue et le remplacement reprend au lancement suivant
+    # depuis la copie locale (cf. _finalize_resume_replace). Un refus a déjà
+    # noté son erreur.
+    if [[ -n "$attempt_result" ]] && declare -f attempts_record &>/dev/null; then
+        if [[ "$attempt_result" == "heavier" || "${REPLACE_ORIGINAL:-false}" != true || "$replaced" == true ]]; then
+            attempts_record "$attempt_result" "$file_original" "$attempt_src_bytes" "$size_after_bytes"
+        fi
     fi
 
     return 0
@@ -593,6 +667,22 @@ _finalize_conversion_success() {
             savings_percent=$(((original_bytes - encoded_bytes) * 100 / original_bytes))
 
             if [[ "$encoded_bytes" -ge "$original_bytes" || "$savings_percent" -lt "$min_savings" ]]; then
+                # --replace : l'original ne sera pas remplacé par une sortie sans
+                # gain, et la garder dans _Heavier ne ferait qu'occuper le disque.
+                # On la supprime ; le journal des tentatives suffit à ne pas
+                # refaire l'essai.
+                if [[ "${REPLACE_ORIGINAL:-false}" == true ]] && declare -f attempts_record &>/dev/null; then
+                    print_warning "$(msg MSG_CONV_GAIN_DISCARDED)"
+                    if [[ -n "$LOG_SESSION" ]]; then
+                        echo "$(date '+%Y-%m-%d %H:%M:%S') | HEAVY_OUTPUT_DISCARDED | $file_original | savings:${savings_percent}% (threshold:${min_savings}%)" >> "$LOG_SESSION" 2>/dev/null || true
+                        # SKIPPED : le film compte dans les « Ignorés » du résumé du run.
+                        echo "$(date '+%Y-%m-%d %H:%M:%S') | SKIPPED (Insufficient gain, output deleted) | $file_original" >> "$LOG_SESSION" 2>/dev/null || true
+                    fi
+                    attempts_record heavier "$file_original" "$original_bytes" "$encoded_bytes"
+                    rm -f "$tmp_input" "$tmp_output" 2>/dev/null || true
+                    _finalize_remove_ffmpeg_logs "$ffmpeg_log_temp"
+                    return 0
+                fi
                 if declare -f compute_heavy_output_path &>/dev/null; then
                     local heavy_target
                     heavy_target=$(compute_heavy_output_path "$final_output" "$OUTPUT_DIR" 2>/dev/null || echo "")

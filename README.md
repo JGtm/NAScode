@@ -41,7 +41,7 @@ Important defaults (from config):
 Available modes (`-m`): `serie` (default), `film`, `adaptatif`, `gaming` (high-motion content: replays, game captures), `adaptatif-vmaf` (AV1: per-scene CRF driven by VMAF). Details: [docs/CONFIG.md](docs/CONFIG.md).
 
 Handy options:
-- `--replace`: replaces the source with the converted file, only after a verified transfer, real savings and matching duration (never on a sample).
+- `--replace`: replaces the source with the converted file, only after a verified transfer, real savings and matching duration (never on a sample). The local copy is deleted after the replacement; an interrupted replacement resumes on the next run without re-encoding, and an output without savings is deleted instead of going to `Converted_Heavier/`.
 - `--retry-heavier`: retries films already converted without enough savings (otherwise skipped by `logs/Attempts.tsv`, see "Logs & Output").
 - `--keep-metadata`: preserves metadata, chapters and the source modification date.
 

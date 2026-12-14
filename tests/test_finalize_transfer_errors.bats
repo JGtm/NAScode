@@ -609,6 +609,267 @@ _setup_replace() {
 }
 
 ###########################################################
+# --replace et journal des tentatives : « converti » seulement une fois
+# l'original réellement remplacé
+###########################################################
+
+# Active le journal des tentatives pour les tests --replace.
+_setup_replace_journal() {
+    source "$LIB_DIR/attempts.sh"
+    export ATTEMPTS_FILE="$TEST_TEMP_DIR/Attempts.tsv"
+    export DRYRUN=false SAMPLE_MODE=false NO_PROGRESS=true
+    export STOP_FLAG="$TEST_TEMP_DIR/stop_flag"
+    : > "$ATTEMPTS_FILE"
+}
+
+@test "--replace + journal: remplacement réussi → une ligne converted (tailles avant/après)" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin" ffmpeg_log_temp="$TEST_TEMP_DIR/ffmpeg.log"
+    touch "$tmp_input" "$ffmpeg_log_temp"
+
+    _finalize_log_and_verify "$REPL_SRC" "$REPL_OUT" "$tmp_input" "$ffmpeg_log_temp" "" 0 1000 "$REPL_OUT" 0
+
+    [ "$(wc -l < "$ATTEMPTS_FILE")" -eq 1 ]
+    awk -F'\t' -v p="$REPL_SRC" '$2 == "converted" && $5 == 2000 && $6 == 1000 && $8 == p { ok = 1 } END { exit !ok }' "$ATTEMPTS_FILE"
+    [ ! -e "${REPL_OUT}.replace-pending" ]
+}
+
+@test "--replace + journal: remplacement refusé → erreur seule, pas de converted" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    export DUR_OUT=30.0
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin" ffmpeg_log_temp="$TEST_TEMP_DIR/ffmpeg.log"
+    touch "$tmp_input" "$ffmpeg_log_temp"
+
+    _finalize_log_and_verify "$REPL_SRC" "$REPL_OUT" "$tmp_input" "$ffmpeg_log_temp" "" 0 1000 "$REPL_OUT" 0
+
+    run grep -c $'\tconverted\t' "$ATTEMPTS_FILE"
+    [ "$output" = "0" ]
+    grep -q $'\terror\t' "$ATTEMPTS_FILE"
+    [ -f "$REPL_OUT" ]
+    # Marqueur de reprise : taille de la source d'origine
+    [ "$(cat "${REPL_OUT}.replace-pending")" = "2000" ]
+}
+
+@test "--replace + journal: remplacement interrompu → rien de noté, copie locale gardée" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin" ffmpeg_log_temp="$TEST_TEMP_DIR/ffmpeg.log"
+    touch "$tmp_input" "$ffmpeg_log_temp"
+
+    # Coupure pendant la copie vers le NAS : le processus meurt dans cp.
+    (
+        cp() { exit 143; }
+        _finalize_log_and_verify "$REPL_SRC" "$REPL_OUT" "$tmp_input" "$ffmpeg_log_temp" "" 0 1000 "$REPL_OUT" 0
+    ) || true
+
+    [ ! -s "$ATTEMPTS_FILE" ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    [ -f "$REPL_OUT" ]
+    [ "$(cat "${REPL_OUT}.replace-pending")" = "2000" ]
+
+    # Lancement suivant : le remplacement reprend depuis la copie locale.
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 0 ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 1000 ]
+    [ ! -e "$REPL_OUT" ]
+}
+
+@test "--replace + journal: transfert en fallback → pas de converted (original non remplacé)" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin" ffmpeg_log_temp="$TEST_TEMP_DIR/ffmpeg.log"
+    touch "$tmp_input" "$ffmpeg_log_temp"
+
+    _finalize_log_and_verify "$REPL_SRC" "$REPL_OUT" "$tmp_input" "$ffmpeg_log_temp" "" 0 1000 "$REPL_OUT" 1
+
+    ! grep -q $'\tconverted\t' "$ATTEMPTS_FILE"
+}
+
+@test "sans --replace: le journal note converted comme avant" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    export REPLACE_ORIGINAL=false
+    local tmp_input="$TEST_TEMP_DIR/tmp_in.bin" ffmpeg_log_temp="$TEST_TEMP_DIR/ffmpeg.log"
+    touch "$tmp_input" "$ffmpeg_log_temp"
+
+    _finalize_log_and_verify "$REPL_SRC" "$REPL_OUT" "$tmp_input" "$ffmpeg_log_temp" "" 0 1000 "$REPL_OUT" 0
+
+    [ "$(wc -l < "$ATTEMPTS_FILE")" -eq 1 ]
+    grep -q $'\tconverted\t' "$ATTEMPTS_FILE"
+    [ -f "$REPL_OUT" ]
+    [ ! -e "${REPL_OUT}.replace-pending" ]
+}
+
+###########################################################
+# --replace : reprise d'un remplacement en attente depuis la copie locale
+###########################################################
+
+# Charge _check_output_exists avec le strict nécessaire.
+_setup_resume() {
+    _setup_replace_journal
+    source "$LIB_DIR/conversion_prep.sh"
+    export LIMIT_FILES=0
+    _get_counter_prefix() { :; }
+    # Marqueur laissé par le run qui a produit la copie (taille de la source).
+    [[ -f "$REPL_OUT" ]] && echo 2000 > "${REPL_OUT}.replace-pending"
+}
+
+@test "_finalize_resume_replace: copie locale en attente → original remplacé, copie supprimée, converted noté" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+    local out_sum
+    out_sum=$(compute_sha256 "$REPL_OUT")
+
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 0 ]
+    [ "$(compute_sha256 "$REPL_SRC")" = "$out_sum" ]
+    [ ! -e "$REPL_OUT" ]
+    awk -F'\t' '$2 == "converted" && $5 == 2000 && $6 == 1000 { ok = 1 } END { exit !ok }' "$ATTEMPTS_FILE"
+    [ "$(cat "$TOTAL_SIZE_BEFORE_FILE")" -eq 2000 ]
+    [ "$(cat "$TOTAL_SIZE_AFTER_FILE")" -eq 1000 ]
+    grep -q "| REPLACE_RESUMED | $REPL_SRC" "$LOG_SESSION"
+    # Compté comme un succès dans le résumé du run, marqueur retiré
+    grep -q " | SUCCESS | $REPL_SRC" "$LOG_SESSION"
+    [ ! -e "${REPL_OUT}.replace-pending" ]
+}
+
+@test "_finalize_resume_replace: copie sans marqueur (ancien run sans --replace) → jamais utilisée" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+    rm -f "${REPL_OUT}.replace-pending"
+
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 1 ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    [ -f "$REPL_OUT" ]
+    [ ! -s "$ATTEMPTS_FILE" ]
+}
+
+@test "_finalize_resume_replace: source changée depuis (autre taille, même durée) → original intact" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+    # Autre fichier du même nom déposé sur le NAS entre les deux runs
+    dd if=/dev/zero of="$REPL_SRC" bs=3000 count=1 2>/dev/null
+
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 1 ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 3000 ]
+    [ -f "$REPL_OUT" ]
+    [ ! -s "$ATTEMPTS_FILE" ]
+    grep -q "REPLACE_RESUME_SKIPPED | $REPL_SRC | reason:source_changed" "$LOG_SESSION"
+}
+
+@test "_finalize_resume_replace: refus → copie locale gardée, original intact, pas de converted" {
+    _setup_replace "Film.mp4" "Film.mkv"
+    _setup_resume
+    echo "autre" > "$TEST_TEMP_DIR/src/Film.mkv"
+
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 2 ]
+    [ -f "$REPL_OUT" ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    run grep -c $'\tconverted\t' "$ATTEMPTS_FILE"
+    [ "$output" = "0" ]
+}
+
+@test "_finalize_resume_replace: sans --replace → ne touche à rien" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+    export REPLACE_ORIGINAL=false
+
+    run _finalize_resume_replace "$REPL_SRC" "$REPL_OUT"
+    [ "$status" -eq 1 ]
+    [ -f "$REPL_OUT" ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    [ ! -s "$ATTEMPTS_FILE" ]
+}
+
+@test "_check_output_exists: --replace + copie locale → remplacement terminé sans réencoder" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+
+    run _check_output_exists "$REPL_SRC" "Film.mkv" "$REPL_OUT"
+    [ "$status" -eq 0 ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 1000 ]
+    [ ! -e "$REPL_OUT" ]
+    [[ "$output" != *"$(msg MSG_UI_SKIP_EXISTS)"* ]]
+}
+
+@test "_check_output_exists: --replace refusé → film écarté comme avant, copie gardée" {
+    _setup_replace "Film.mp4" "Film.mkv"
+    _setup_resume
+    echo "autre" > "$TEST_TEMP_DIR/src/Film.mkv"
+
+    run _check_output_exists "$REPL_SRC" "Film.mp4" "$REPL_OUT"
+    [ "$status" -eq 0 ]
+    [ -f "$REPL_OUT" ]
+    [[ "$output" == *"$(msg MSG_UI_SKIP_EXISTS)"* ]]
+}
+
+@test "_check_output_exists: sans --replace → sortie existante écartée, rien n'est remplacé" {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_resume
+    export REPLACE_ORIGINAL=false
+
+    run _check_output_exists "$REPL_SRC" "Film.mkv" "$REPL_OUT"
+    [ "$status" -eq 0 ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    [ -f "$REPL_OUT" ]
+}
+
+###########################################################
+# --replace : une sortie sans gain est supprimée au lieu d'aller dans _Heavier
+###########################################################
+
+# Sortie temporaire de 1950 o pour une source de 2000 o (gain 2 %, seuil 10 %).
+_setup_heavy_case() {
+    _setup_replace "Film.mkv" "Film.mkv"
+    _setup_replace_journal
+    rm -f "$REPL_OUT"
+    export HEAVY_OUTPUT_ENABLED=true HEAVY_MIN_SAVINGS_PERCENT=10 RETRY_HEAVIER=false
+    HEAVY_TMP_IN="$TEST_TEMP_DIR/tmp_in.bin"
+    HEAVY_TMP_OUT="$TEST_TEMP_DIR/tmp_out.mkv"
+    HEAVY_LOG="$TEST_TEMP_DIR/tmp_x_1_err.log"
+    touch "$HEAVY_TMP_IN" "$HEAVY_LOG"
+    dd if=/dev/urandom of="$HEAVY_TMP_OUT" bs=1950 count=1 2>/dev/null
+}
+
+@test "--replace: sortie sans gain → supprimée, rien dans _Heavier, essai non refait" {
+    _setup_heavy_case
+
+    _finalize_conversion_success "Film.mkv" "$REPL_SRC" "$HEAVY_TMP_IN" "$HEAVY_TMP_OUT" "$REPL_OUT" "$HEAVY_LOG" 0
+
+    [ ! -e "$HEAVY_TMP_OUT" ]
+    [ ! -e "$HEAVY_TMP_IN" ]
+    [ ! -e "$HEAVY_LOG" ]
+    [ ! -e "$REPL_OUT" ]
+    [ ! -d "${OUTPUT_DIR}_Heavier" ]
+    [ "$(get_file_size_bytes "$REPL_SRC")" -eq 2000 ]
+    grep -q "| HEAVY_OUTPUT_DISCARDED | $REPL_SRC" "$LOG_SESSION"
+    grep -q " | SKIPPED (Insufficient gain, output deleted) | $REPL_SRC" "$LOG_SESSION"
+    awk -F'\t' '$2 == "heavier" && $5 == 2000 && $6 == 1950 { ok = 1 } END { exit !ok }' "$ATTEMPTS_FILE"
+
+    # Lancement suivant : le film sort de la queue (motif H).
+    local skipped="$TEST_TEMP_DIR/skipped.tsv"
+    run bash -c "printf '2000\t%s\n' '$REPL_SRC' | { source '$LIB_DIR/attempts.sh'; attempts_filter_index_lines '$skipped'; }"
+    [ -z "$output" ]
+    grep -q "^H"$'\t'"$REPL_SRC" "$skipped"
+}
+
+@test "sans --replace: sortie sans gain → toujours rangée dans _Heavier" {
+    _setup_heavy_case
+    export REPLACE_ORIGINAL=false
+
+    _finalize_conversion_success "Film.mkv" "$REPL_SRC" "$HEAVY_TMP_IN" "$HEAVY_TMP_OUT" "$REPL_OUT" "$HEAVY_LOG" 0
+
+    [ -f "${OUTPUT_DIR}_Heavier/Film.mkv" ]
+    grep -q "| HEAVY_OUTPUT_REDIRECT | $REPL_SRC" "$LOG_SESSION"
+    awk -F'\t' '$2 == "heavier" { ok = 1 } END { exit !ok }' "$ATTEMPTS_FILE"
+}
+
+###########################################################
 # Logs de passe 1 (<log>.pass1) : supprimés avec le log principal
 ###########################################################
 

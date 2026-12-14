@@ -119,6 +119,17 @@ _check_output_exists() {
 
     if [[ "$DRYRUN" != true ]] && [[ -f "$final_output" ]] \
         && ! _quarantine_incomplete_output "$file_original" "$final_output"; then
+        # --replace : la copie locale attend encore son remplacement (coupure
+        # ou refus au run précédent). On le termine sans réencoder ; en cas de
+        # refus, le film est écarté comme une sortie existante.
+        if declare -f _finalize_resume_replace &>/dev/null \
+            && _finalize_resume_replace "$file_original" "$final_output"; then
+            if [[ "$LIMIT_FILES" -gt 0 ]]; then
+                update_queue || true
+            fi
+            return 0
+        fi
+
         local counter_prefix
         counter_prefix=$(_get_counter_prefix)
         echo -e "${counter_prefix}${BLUE}⏭️  $(msg MSG_UI_SKIP_EXISTS) : $filename${NOCOLOR}" >&2
@@ -242,12 +253,27 @@ _setup_temp_files_and_logs() {
 # ESPACE DISQUE
 ###########################################################
 
+# Vérifie qu'il y a la place de traiter CE film : sa copie locale plus sa
+# sortie (TMP_FREE_SOURCE_PERCENT % de sa taille), plus la marge fixe
+# MIN_TMP_FREE_MB. Un seuil fixe laissait démarrer la copie d'un film plus gros
+# que l'espace libre, jusqu'à remplir le disque.
+# Retour : 0 assez de place (ou espace illisible) | 1 film écarté pour ce run
 _check_disk_space() {
     local file_original="$1"
     
     local free_space_mb
     free_space_mb=$(df -m "$TMP_DIR" | awk 'NR==2 {print $4}' 2>/dev/null) || return 0
-    if [[ "$free_space_mb" -lt "$MIN_TMP_FREE_MB" ]]; then
+    [[ "$free_space_mb" =~ ^[0-9]+$ ]] || return 0
+
+    local required_mb="$MIN_TMP_FREE_MB"
+    if [[ -f "$file_original" ]]; then
+        local source_mb
+        source_mb=$(( $(get_file_size_bytes "$file_original") / 1048576 ))
+        required_mb=$(( source_mb * ${TMP_FREE_SOURCE_PERCENT:-150} / 100 + MIN_TMP_FREE_MB ))
+    fi
+
+    if [[ "$free_space_mb" -lt "$required_mb" ]]; then
+        print_warning "$(msg MSG_CONV_DISK_SPACE "$free_space_mb" "$required_mb" "$(basename "$file_original")")"
         if [[ -n "$LOG_SESSION" ]]; then
             echo "$(date '+%Y-%m-%d %H:%M:%S') | ERROR $(msg MSG_LOG_DISK_SPACE "$TMP_DIR" "$free_space_mb") | $file_original" >> "$LOG_SESSION" 2>/dev/null || true
         fi
