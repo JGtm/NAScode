@@ -185,3 +185,41 @@ EOF
     # Pas de FR -> mapping garde tout (donc 2)
     [ "$out_sub_count" -eq 2 ]
 }
+
+@test "E2E SUBS: MP4 avec sous-titres mov_text converti (SRT dans le MKV)" {
+    local fr_srt="$SRC_DIR/fr_mp4.srt"
+    printf '1\n00:00:00,000 --> 00:00:01,000\nBonjour\n' > "$fr_srt"
+
+    ffmpeg -y -hide_banner -loglevel error \
+        -f lavfi -i "color=c=black:s=640x360:d=2" \
+        -f lavfi -i "sine=frequency=440:duration=2" \
+        -i "$fr_srt" -i "$fr_srt" \
+        -map 0:v:0 -map 1:a:0 -map 2:0 -map 3:0 \
+        -c:v libx264 -preset ultrafast -crf 35 -c:a aac -b:a 96k -c:s mov_text \
+        -metadata:s:s:0 language=fra -metadata:s:s:1 language=fra \
+        "$SRC_DIR/input.mp4"
+    rm -f "$fr_srt"
+
+    run bash -lc '
+        set -euo pipefail
+        cd "$WORKDIR"
+        printf "n\n" | bash "$PROJECT_ROOT/nascode" \
+            -s "$SRC_DIR" -o "$OUT_DIR" \
+            --mode film \
+            --keep-index \
+            --no-suffix \
+            --no-progress \
+            --limit 1
+    '
+    echo "$output"
+    [ "$status" -eq 0 ]
+
+    local out_file heavy_dir
+    heavy_dir="${OUT_DIR}${HEAVY_OUTPUT_DIR_SUFFIX:-_Heavier}"
+    out_file=$(find "$OUT_DIR" "$heavy_dir" -type f -name "*.mkv" 2>/dev/null | head -1)
+    [ -n "$out_file" ]
+
+    run ffprobe -v error -select_streams s \
+        -show_entries stream=codec_name:stream_tags=language -of csv=p=0 "$out_file"
+    [ "${output//$'\r'/}" = $'subrip,fre\nsubrip,fre' ] || [ "${output//$'\r'/}" = $'subrip,fra\nsubrip,fra' ]
+}
