@@ -261,3 +261,31 @@ _essential_test_binary() {
     # utilisent un pattern similaire (et passe).
     skip "E2E hang dans run bats — smoke test manuel valide le code"
 }
+
+@test "_execute_essential_conversion: sous-titres mov_text (MP4) convertis en SRT au mux" {
+    if ! ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libsvtav1; then
+        skip "libsvtav1 non disponible"
+    fi
+    source "$LIB_DIR/utils.sh"
+    source "$LIB_DIR/stream_mapping.sh"
+    local work="$TEST_TEMP_DIR/movtext"
+    mkdir -p "$work"
+    printf '1\n00:00:00,000 --> 00:00:01,000\nBonjour\n' > "$work/fr.srt"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "color=c=black:s=320x180:d=2" -i "$work/fr.srt" \
+        -c:v libx264 -preset ultrafast -c:s mov_text -metadata:s:s:0 language=fra \
+        "$work/in.mp4"
+
+    # Encodage vidéo hors sujet : seul le mux final est testé.
+    _essential_pipe_encode() {
+        ffmpeg -nostdin -hide_banner -loglevel error -y -i "$1" -an -sn \
+            -c:v libsvtav1 -preset 12 "$2"
+    }
+
+    run _execute_essential_conversion "$work/in.mp4" "$work/out.mkv" "$work/log" 2 "in"
+    cat "$work/log"
+    [ "$status" -eq 0 ]
+
+    run ffprobe -v error -select_streams s -show_entries stream=codec_name -of csv=p=0 "$work/out.mkv"
+    [ "${output//$'\r'/}" = "subrip" ]
+}

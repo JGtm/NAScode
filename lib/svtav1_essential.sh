@@ -337,11 +337,18 @@ _execute_essential_conversion() {
         audio_opts+=( $(media_stats_strip_args a "$audio_opts_str") )
     fi
 
+    # Sous-titres : copie, sauf mov_text (MP4) converti en SRT, refusé par le MKV
+    local -a sub_opts=(-c:s copy)
+    if declare -f _build_subtitle_codec_args &>/dev/null; then
+        # shellcheck disable=SC2207
+        sub_opts=( $(_build_subtitle_codec_args "$tmp_input") )
+    fi
+
     # Étape 3 : mux final IVF + audio/subs/metadata source.
     if ! ffmpeg -nostdin -hide_banner -loglevel error -y \
             -i "$out_ivf" -i "$tmp_input" \
             -map 0:v:0 -map 1:a? -map 1:s? \
-            -c:v copy "${audio_opts[@]}" -c:s copy \
+            -c:v copy "${audio_opts[@]}" "${sub_opts[@]}" \
             -map_metadata 1 -map_chapters 1 \
             "$tmp_output" 2>>"$ffmpeg_log"; then
         echo "ERROR: _execute_essential_conversion: final mux failed" >>"$ffmpeg_log"

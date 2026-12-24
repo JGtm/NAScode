@@ -170,6 +170,38 @@ count_subtitle_streams() {
 # MAPPING COMPLET (VIDÉO/AUDIO/SOUS-TITRES)
 ###########################################################
 
+# Codec de sortie des sous-titres : copie, sauf le texte MP4 (mov_text).
+# Le MKV refuse mov_text ("Subtitle codec mov_text is not supported") : ces
+# pistes sont converties en SRT, les autres restent copiées.
+# Usage: _build_subtitle_codec_args <input_file> [index_source...]
+# Les index sont ceux des pistes mappées ; sans index, toutes les pistes.
+# Retourne: paramètres ffmpeg (ex: "-c:s copy -c:s:0 srt")
+_build_subtitle_codec_args() {
+    local input_file="$1"
+    shift
+    local wanted=" $* "
+
+    local streams
+    streams=$(ffprobe_safe -v error -select_streams s \
+        -show_entries stream=index,codec_name \
+        -of csv=p=0 "$input_file" 2>/dev/null || true)
+
+    # -c:s:N désigne la N-ième piste de sous-titres de la sortie.
+    local codec_args="-c:s copy" out_pos=0 idx codec
+    while IFS=',' read -r idx codec; do
+        [[ "$idx" =~ ^[0-9]+$ ]] || continue
+        if [[ $# -gt 0 && "$wanted" != *" $idx "* ]]; then
+            continue
+        fi
+        if [[ "$codec" == "mov_text" ]]; then
+            codec_args="$codec_args -c:s:$out_pos srt"
+        fi
+        out_pos=$((out_pos + 1))
+    done <<< "$streams"
+
+    echo "$codec_args"
+}
+
 # Construit les paramètres de mapping des streams pour ffmpeg.
 # - Mappe tous les flux vidéo et audio
 # - Filtre les sous-titres pour ne garder que le français (fre/fra)
@@ -207,20 +239,22 @@ _build_stream_mapping() {
         -of csv=p=0 "$input_file" 2>/dev/null | \
         awk -F',' '$2 ~ /^(fre|fra|french)$/{print $1}' || true)
 
+    local -a mapped_subs=()
     if [[ -n "$fr_subs" ]]; then
         while IFS= read -r idx; do
             if [[ -n "$idx" ]] && [[ "$idx" =~ ^[0-9]+$ ]]; then
                 mapping="$mapping -map 0:$idx"
+                mapped_subs+=("$idx")
             fi
         done <<< "$fr_subs"
     else
         mapping="$mapping -map 0:s?"
     fi
 
-    # Toujours copier les sous-titres sans réencodage.
+    # Toujours copier les sous-titres sans réencodage (sauf mov_text, refusé par le MKV).
     # Sans -c:s copy, FFmpeg tente de transcoder les sous-titres PGS (bitmap Blu-ray)
     # en SSA (texte), ce qui est impossible et provoque une erreur fatale.
-    mapping="$mapping -c:s copy"
+    mapping="$mapping $(_build_subtitle_codec_args "$input_file" ${mapped_subs[@]+"${mapped_subs[@]}"})"
 
     echo "$mapping"
 }

@@ -302,6 +302,63 @@ STUB
     [[ "$result" =~ "-c:s copy" ]]
 }
 
+# Stub ffprobe : pistes "index,codec,langue" lues dans $STUB_SUBS.
+_stub_ffprobe_subs() {
+    local stub_dir="$TEST_TEMP_DIR/stub_subs"
+    mkdir -p "$stub_dir"
+    cat > "$stub_dir/ffprobe" << 'STUB'
+#!/bin/bash
+[[ "$*" == *"-select_streams v"* ]] && echo "0,0"
+if [[ "$*" == *"-select_streams s"* ]]; then
+    if [[ "$*" == *codec_name* ]]; then
+        cut -d, -f1,2 <<< "$STUB_SUBS"
+    else
+        cut -d, -f1,3 <<< "$STUB_SUBS"
+    fi
+fi
+exit 0
+STUB
+    chmod +x "$stub_dir/ffprobe"
+    PATH="$stub_dir:$PATH"
+}
+
+@test "SUBTITLES: mov_text (MP4) est converti en SRT, le MKV le refuse" {
+    _stub_ffprobe_subs
+    export STUB_SUBS=$'3,mov_text,fra\n4,mov_text,fra'
+
+    local result
+    result=$(_build_stream_mapping "/fake/film.mp4")
+
+    [[ "$result" == *"-map 0:3 -map 0:4 -c:s copy -c:s:0 srt -c:s:1 srt" ]]
+}
+
+@test "SUBTITLES: seules les pistes mov_text gardées sont converties, au bon rang de sortie" {
+    _stub_ffprobe_subs
+    # EN écartée : la piste 4 devient la 1re de la sortie, la 5 (PGS) reste copiée
+    export STUB_SUBS=$'3,mov_text,eng\n4,mov_text,fre\n5,hdmv_pgs_subtitle,fre'
+
+    local result
+    result=$(_build_stream_mapping "/fake/film.mp4")
+
+    [[ "$result" == *"-map 0:4 -map 0:5 -c:s copy -c:s:0 srt" ]]
+}
+
+@test "SUBTITLES: sans piste FR, les mov_text sont converties au rang du fichier" {
+    _stub_ffprobe_subs
+    export STUB_SUBS=$'3,subrip,eng\n4,mov_text,spa'
+
+    local result
+    result=$(_build_stream_mapping "/fake/film.mp4")
+
+    [[ "$result" == *"-map 0:s? -c:s copy -c:s:1 srt" ]]
+}
+
+@test "SUBTITLES: aucun mux n'écrit -c:s copy sans passer par _build_subtitle_codec_args" {
+    # Un "-c:s copy" en dur dans une commande ffmpeg fait échouer les MP4 à sous-titres.
+    run grep -nE '^[[:space:]]*-c:v copy .*-c:s copy' "$LIB_DIR"/*.sh
+    [ "$status" -eq 1 ]
+}
+
 ###########################################################
 # SECTION 3: AUDIO CODEC COPY VS CONVERT (DÉCISIONNEL)
 ###########################################################
